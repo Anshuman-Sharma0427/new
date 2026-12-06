@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
@@ -22,6 +20,15 @@ app.set('trust proxy', 1);
 app.use(cors(corsOptionsDelegate));
 
 app.use(express.json({ limit: '1mb' }));
+
+// Root endpoint for backend-only API service
+app.get('/', (req, res) => {
+    return res.status(200).json({
+        status: 'ok',
+        service: 'EventHub API',
+        message: 'EventHub backend API is running'
+    });
+});
 
 // Health check endpoint (reports real database, email, payment mode, and auth config booleans without exposing secrets)
 app.get('/api/health', (req, res) => {
@@ -54,25 +61,14 @@ app.use('/api', (req, res) => {
     });
 });
 
-// Serve built React frontend when present (supports unified or split backend/frontend hosting)
-const clientDistPath = path.join(__dirname, '../client/dist');
-if (fs.existsSync(clientDistPath)) {
-    app.use(express.static(clientDistPath));
-
-    app.use((req, res, next) => {
-        if (
-            req.method === 'GET' &&
-            !req.path.startsWith('/api') &&
-            !req.path.startsWith('/socket.io') &&
-            !req.path.startsWith('/assets/')
-        ) {
-            return res.sendFile(path.join(clientDistPath, 'index.html'));
-        }
-        return next();
+// Return JSON 404 for unknown non-API routes
+app.use((req, res) => {
+    return res.status(404).json({
+        message: 'Route not found'
     });
-}
+});
 
-// Centralized JSON error handler (placed after all routes and static middleware)
+// Centralized JSON error handler (placed after all routes)
 app.use(errorMiddleware);
 
 module.exports = app;

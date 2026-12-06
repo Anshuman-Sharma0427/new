@@ -3,7 +3,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
-const { corsOriginValidator } = require('./config/env');
+const { corsOptionsDelegate } = require('./config/env');
 const { getDbStatus } = require('./config/db');
 const { isEmailConfigured } = require('./services/emailService');
 const { isGithubOAuthConfigured } = require('./controllers/authController');
@@ -19,12 +19,7 @@ const app = express();
 
 // Security & request parsing middleware
 app.set('trust proxy', 1);
-app.use(
-    cors({
-        origin: corsOriginValidator,
-        credentials: true
-    })
-);
+app.use(cors(corsOptionsDelegate));
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -59,9 +54,6 @@ app.use('/api', (req, res) => {
     });
 });
 
-// Centralized JSON error handler
-app.use(errorMiddleware);
-
 // Serve built React frontend when present (supports unified or split backend/frontend hosting)
 const clientDistPath = path.join(__dirname, '../client/dist');
 if (fs.existsSync(clientDistPath)) {
@@ -71,12 +63,16 @@ if (fs.existsSync(clientDistPath)) {
         if (
             req.method === 'GET' &&
             !req.path.startsWith('/api') &&
-            !req.path.startsWith('/socket.io')
+            !req.path.startsWith('/socket.io') &&
+            !req.path.startsWith('/assets/')
         ) {
             return res.sendFile(path.join(clientDistPath, 'index.html'));
         }
         return next();
     });
 }
+
+// Centralized JSON error handler (placed after all routes and static middleware)
+app.use(errorMiddleware);
 
 module.exports = app;

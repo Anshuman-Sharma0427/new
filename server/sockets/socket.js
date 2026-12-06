@@ -1,14 +1,10 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
-const { getJwtSecret, corsOriginValidator } = require('../config/env');
+const { getJwtSecret, corsOptionsDelegate } = require('../config/env');
 
 const initializeSocket = (server) => {
     const io = new Server(server, {
-        cors: {
-            origin: corsOriginValidator,
-            methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-            credentials: true
-        }
+        cors: corsOptionsDelegate
     });
 
     io.use((socket, next) => {

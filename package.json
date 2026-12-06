@@ -1,0 +1,20 @@
+{
+  "name": "eventhub",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "build:frontend": "npm run build --workspace=client",
+    "build": "npm run build --workspace=client",
+    "lint": "npm run lint --workspace=client",
+    "dev": "npm run build:frontend && node server/index.js",
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "razorpay": "^2.9.8",
+    "socket.io-client": "^4.8.4"
+  }
+}

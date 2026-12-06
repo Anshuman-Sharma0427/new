@@ -1,0 +1,5 @@
+{
+  "name": "EventHub",
+  "description": "Discover events, book tickets, and manage your own events.",
+  "requestFramePermissions": []
+}

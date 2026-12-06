@@ -1,100 +1,208 @@
-
-import { useState, useEffect } from 'react';
-import { Search, CalendarDays } from 'lucide-react';
-import API from '../services/api';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { CalendarDays } from 'lucide-react';
+import { fetchEvents } from '../services/api';
+import SearchBar from '../components/SearchBar';
+import FilterPanel from '../components/FilterPanel';
 import EventCard from '../components/EventCard';
+import LoadingSkeleton from '../components/LoadingSkeleton';
+import EmptyState from '../components/EmptyState';
+import ErrorMessage from '../components/ErrorMessage';
 
 function Events() {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const search = searchParams.get('q') || '';
+    const category = searchParams.get('category') || '';
+
     const [events, setEvents] = useState([]);
-    const [search, setSearch] = useState('');
-    const [category, setCategory] = useState('');
-    const [error, setError] = useState('');
+    const [dateFilter, setDateFilter] = useState('all');
+    const [customDate, setCustomDate] = useState('');
+    const [minPrice, setMinPrice] = useState('');
+    const [maxPrice, setMaxPrice] = useState('');
+    const [sortBy, setSortBy] = useState('upcoming');
+
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+
+    const apiParams = useMemo(() => {
+        const params = {};
+        if (search.trim()) params.q = search.trim();
+        if (category) params.category = category;
+        if (dateFilter === 'upcoming' || dateFilter === 'month') {
+            params.dateFilter = dateFilter;
+        } else if (dateFilter === 'custom' && customDate) {
+            params.date = customDate;
+        }
+        if (minPrice !== '' && Number(minPrice) >= 0) {
+            params.minPrice = minPrice;
+        }
+        if (maxPrice !== '' && Number(maxPrice) >= 0) {
+            params.maxPrice = maxPrice;
+        }
+        if (sortBy && sortBy !== 'upcoming') {
+            params.sort = sortBy;
+        }
+        return params;
+    }, [search, category, dateFilter, customDate, minPrice, maxPrice, sortBy]);
+
+    const loadEvents = useCallback(async () => {
+        setLoading(true);
+        setError('');
+        try {
+            const response = await fetchEvents(apiParams);
+            setEvents(Array.isArray(response.data) ? response.data : []);
+        } catch (err) {
+            setError(
+                err.response?.data?.message ||
+                    'Unable to load events right now. Please try again.'
+            );
+        } finally {
+            setLoading(false);
+        }
+    }, [apiParams]);
 
     useEffect(() => {
-        const fetchEvents = async () => {
+        let active = true;
+        const timer = setTimeout(async () => {
             try {
-                const response = await API.get('/events');
-                setEvents(response.data);
-            } catch (error) {
-                setError('Unable to load events. Please try again.');
+                const response = await fetchEvents(apiParams);
+                if (active) {
+                    setEvents(Array.isArray(response.data) ? response.data : []);
+                    setError('');
+                }
+            } catch (err) {
+                if (active) {
+                    setError(
+                        err.response?.data?.message ||
+                            'Unable to load events right now. Please try again.'
+                    );
+                }
             } finally {
-                setLoading(false);
+                if (active) setLoading(false);
             }
+        }, 200);
+
+        return () => {
+            active = false;
+            clearTimeout(timer);
         };
+    }, [apiParams]);
 
-        fetchEvents();
-    }, []);
+    const syncUrlParams = (nextQ, nextCat) => {
+        const params = new URLSearchParams();
+        if (nextQ.trim()) params.set('q', nextQ.trim());
+        if (nextCat) params.set('category', nextCat);
+        setSearchParams(params, { replace: true });
+    };
 
-    const filteredEvents = events.filter((event) => {
-        const matchesSearch =
-            event.title.toLowerCase().includes(search.toLowerCase()) ||
-            event.category.toLowerCase().includes(search.toLowerCase());
+    const handleSearchChange = (val) => {
+        const params = new URLSearchParams();
+        if (val) params.set('q', val);
+        if (category) params.set('category', category);
+        setSearchParams(params, { replace: true });
+    };
 
-        const matchesCategory =
-            category === '' || event.category === category;
+    const handleCategoryChange = (nextCat) => {
+        syncUrlParams(search, nextCat);
+    };
 
-        return matchesSearch && matchesCategory;
-    });
+    const handleResetFilters = () => {
+        setDateFilter('all');
+        setCustomDate('');
+        setMinPrice('');
+        setMaxPrice('');
+        setSortBy('upcoming');
+        setSearchParams({}, { replace: true });
+    };
+
+    const hasActiveFilters = Boolean(
+        search.trim() ||
+            category ||
+            dateFilter !== 'all' ||
+            minPrice !== '' ||
+            maxPrice !== '' ||
+            sortBy !== 'upcoming'
+    );
 
     return (
-        <div className="events-page">
-            <section className="events-header">
-                <span>FIND YOUR NEXT EXPERIENCE</span>
-                <h1>Explore Amazing Events</h1>
-                <p>
-                    Discover concerts, sports, workshops and
-                    unforgettable experiences.
-                </p>
+        <div className="eh-page">
+            <section className="eh-page-banner">
+                <div className="eh-container eh-page-banner-inner">
+                    <span className="eh-hero-eyebrow">Event Discovery</span>
+                    <h1>Explore Amazing Events</h1>
+                    <p>
+                        Discover concerts, sports, technology summits, and community
+                        workshops happening near you.
+                    </p>
 
-                <div className="event-search">
-                    <Search size={21} />
-                    <input
-                        type="text"
-                        placeholder="Search events by name or category..."
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                    />
+                    <div className="eh-banner-search">
+                        <SearchBar
+                            value={search}
+                            onChange={handleSearchChange}
+                            onSubmit={() => syncUrlParams(search, category)}
+                            placeholder="Search by event name, venue, or category..."
+                            buttonLabel="Search"
+                        />
+                    </div>
                 </div>
             </section>
 
-            <section className="events-content">
-                <div className="events-toolbar">
-                    <div>
-                        <h2>Discover Events</h2>
-                        <p>{filteredEvents.length} events found</p>
-                    </div>
+            <section className="eh-container eh-section">
+                <FilterPanel
+                    category={category}
+                    onCategoryChange={handleCategoryChange}
+                    dateFilter={dateFilter}
+                    onDateFilterChange={setDateFilter}
+                    customDate={customDate}
+                    onCustomDateChange={setCustomDate}
+                    minPrice={minPrice}
+                    onMinPriceChange={setMinPrice}
+                    maxPrice={maxPrice}
+                    onMaxPriceChange={setMaxPrice}
+                    sortBy={sortBy}
+                    onSortByChange={setSortBy}
+                    hasActiveFilters={hasActiveFilters}
+                    onReset={handleResetFilters}
+                />
 
-                    <select
-                        value={category}
-                        onChange={(e) => setCategory(e.target.value)}
-                    >
-                        <option value="">All Categories</option>
-                        <option value="Music">Music</option>
-                        <option value="Sports">Sports</option>
-                        <option value="Technology">Technology</option>
-                        <option value="Education">Education</option>
-                        <option value="Business">Business</option>
-                        <option value="Entertainment">Entertainment</option>
-                    </select>
+                <div className="eh-results-bar">
+                    <h2>{category ? `${category} Events` : 'All Events'}</h2>
+                    <span className="eh-muted eh-tabular">
+                        {loading
+                            ? 'Loading...'
+                            : `${events.length} ${
+                                  events.length === 1 ? 'event' : 'events'
+                              } found`}
+                    </span>
                 </div>
 
                 {loading ? (
-                    <p>Loading events...</p>
+                    <LoadingSkeleton variant="cards" count={6} />
                 ) : error ? (
-                    <p className="error-message">{error}</p>
-                ) : filteredEvents.length > 0 ? (
-                    <div className="events-grid">
-                        {filteredEvents.map((event) => (
+                    <ErrorMessage
+                        title="Unable to load events"
+                        message={error}
+                        onRetry={loadEvents}
+                    />
+                ) : events.length > 0 ? (
+                    <div className="eh-events-grid">
+                        {events.map((event) => (
                             <EventCard key={event._id} event={event} />
                         ))}
                     </div>
                 ) : (
-                    <div className="no-events">
-                        <CalendarDays size={45} />
-                        <h3>No events found</h3>
-                        <p>Try another search or category.</p>
-                    </div>
+                    <EmptyState
+                        icon={CalendarDays}
+                        title="No matching events found"
+                        description={
+                            hasActiveFilters
+                                ? 'Try clearing or adjusting your search query, category, or date filters.'
+                                : 'No events have been published yet. Check back soon or create an organizer account.'
+                        }
+                        actionLabel={hasActiveFilters ? 'Clear All Filters' : 'Create Account'}
+                        actionTo={hasActiveFilters ? undefined : '/signup'}
+                        onAction={hasActiveFilters ? handleResetFilters : undefined}
+                    />
                 )}
             </section>
         </div>

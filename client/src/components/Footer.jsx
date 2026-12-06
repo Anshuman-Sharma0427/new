@@ -1,54 +1,51 @@
-
 import { Link } from 'react-router-dom';
-import {
-    CalendarDays,
-    Globe,
-    Mail,
-    Share2
-} from 'lucide-react';
+import { CalendarDays } from 'lucide-react';
 
 function Footer() {
     return (
-        <footer className="main-footer">
-            <div className="footer-content">
-
-                <div className="footer-brand">
-                    <Link to="/" className="footer-logo">
-                        <CalendarDays size={26} />
-                        Event<span>Hub</span>
+        <footer className="eh-footer">
+            <div className="eh-container eh-footer-grid">
+                <div className="eh-footer-brand">
+                    <Link to="/" className="eh-brand">
+                        <CalendarDays size={24} aria-hidden="true" />
+                        <span>
+                            Event<span className="eh-brand-accent">Hub</span>
+                        </span>
                     </Link>
-
                     <p>
-                        Discover amazing events, book your tickets
-                        and create unforgettable memories.
+                        Discover curated concerts, conferences, sports events, and local
+                        workshops. Reserve tickets seamlessly with instant confirmation.
                     </p>
-
-                    <div className="footer-socials">
-                        <Globe size={19} />
-                        <Mail size={19} />
-                        <Share2 size={19} />
-                    </div>
                 </div>
 
-                <div className="footer-links">
-                    <h3>Explore</h3>
+                <div className="eh-footer-col">
+                    <h3>Discover</h3>
                     <Link to="/">Home</Link>
-                    <Link to="/events">Browse Events</Link>
-                    <Link to="/signup">Join EventHub</Link>
+                    <Link to="/events">Explore Events</Link>
+                    <Link to="/events?category=Music">Music &amp; Concerts</Link>
+                    <Link to="/events?category=Technology">Tech Summits</Link>
                 </div>
 
-                <div className="footer-links">
+                <div className="eh-footer-col">
+                    <h3>Organizers</h3>
+                    <Link to="/signup">Create Organizer Account</Link>
+                    <Link to="/organizer-dashboard">Organizer Dashboard</Link>
+                    <Link to="/create-event">Host an Event</Link>
+                    <Link to="/attendees">Attendee Management</Link>
+                    <Link to="/verify-ticket">Ticket Verification</Link>
+                </div>
+
+                <div className="eh-footer-col">
                     <h3>Account</h3>
                     <Link to="/login">Login</Link>
                     <Link to="/signup">Sign Up</Link>
                     <Link to="/my-bookings">My Bookings</Link>
                 </div>
-
             </div>
 
-            <div className="footer-bottom">
-                <p>© 2026 EventHub. All rights reserved.</p>
-                <p>Made for unforgettable experiences.</p>
+            <div className="eh-container eh-footer-bottom">
+                <p>© 2026 EventHub. Event Management &amp; Ticket Booking System.</p>
+                <p>Built for live experiences.</p>
             </div>
         </footer>
     );

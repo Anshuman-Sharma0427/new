@@ -1,150 +1,241 @@
-
-import { useState, useEffect } from 'react';
-import {
-    Ticket,
-    CalendarDays,
-    MapPin,
-    IndianRupee,
-    XCircle
-} from 'lucide-react';
-
-import API from '../services/api';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Ticket } from 'lucide-react';
+import { cancelBooking, fetchMyBookings } from '../services/api';
+import { isUpcomingEvent } from '../utils/eventImages';
+import TicketCard from '../components/TicketCard';
+import ConfirmationModal from '../components/ConfirmationModal';
+import LoadingSkeleton from '../components/LoadingSkeleton';
+import EmptyState from '../components/EmptyState';
+import ErrorMessage from '../components/ErrorMessage';
 
 function MyBookings() {
     const [bookings, setBookings] = useState([]);
-    const [error, setError] = useState('');
+    const [activeTab, setActiveTab] = useState('upcoming');
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+    const [actionSuccess, setActionSuccess] = useState('');
 
-    const fetchBookings = async () => {
+    const [bookingToCancel, setBookingToCancel] = useState(null);
+    const [cancelling, setCancelling] = useState(false);
+
+    const loadBookings = async () => {
+        setLoading(true);
+        setError('');
         try {
-            const response = await API.get('/bookings/my-bookings');
-            setBookings(response.data);
-            setError('');
-        } catch (error) {
-            setError('Unable to load your bookings.');
+            const response = await fetchMyBookings();
+            setBookings(Array.isArray(response.data) ? response.data : []);
+        } catch (err) {
+            setError(
+                err.response?.data?.message ||
+                    'Unable to load your bookings right now.'
+            );
         } finally {
             setLoading(false);
         }
     };
 
     useEffect(() => {
-        fetchBookings();
+        let active = true;
+        (async () => {
+            try {
+                const response = await fetchMyBookings();
+                if (active) {
+                    setBookings(Array.isArray(response.data) ? response.data : []);
+                    setError('');
+                }
+            } catch (err) {
+                if (active) {
+                    setError(
+                        err.response?.data?.message ||
+                            'Unable to load your bookings right now.'
+                    );
+                }
+            } finally {
+                if (active) setLoading(false);
+            }
+        })();
+        return () => {
+            active = false;
+        };
     }, []);
 
-    const cancelBooking = async (id) => {
-        const confirmed = window.confirm(
-            'Are you sure you want to cancel this booking?'
-        );
+    const counts = useMemo(() => {
+        const upcoming = bookings.filter(
+            (b) => b.status === 'confirmed' && isUpcomingEvent(b.event?.date)
+        ).length;
+        const past = bookings.filter(
+            (b) => b.status === 'confirmed' && !isUpcomingEvent(b.event?.date)
+        ).length;
+        const cancelled = bookings.filter((b) => b.status === 'cancelled').length;
+        return { all: bookings.length, upcoming, past, cancelled };
+    }, [bookings]);
 
-        if (!confirmed) return;
-
-        try {
-            await API.put(`/bookings/cancel/${id}`);
-            fetchBookings();
-        } catch (error) {
-            setError(
-                error.response?.data?.message || 'Unable to cancel booking.'
+    const filteredBookings = useMemo(() => {
+        if (activeTab === 'upcoming') {
+            return bookings.filter(
+                (b) => b.status === 'confirmed' && isUpcomingEvent(b.event?.date)
             );
+        }
+        if (activeTab === 'past') {
+            return bookings.filter(
+                (b) => b.status === 'confirmed' && !isUpcomingEvent(b.event?.date)
+            );
+        }
+        if (activeTab === 'cancelled') {
+            return bookings.filter((b) => b.status === 'cancelled');
+        }
+        return bookings;
+    }, [bookings, activeTab]);
+
+    const handleConfirmCancel = async () => {
+        if (!bookingToCancel) return;
+        setCancelling(true);
+        setError('');
+        setActionSuccess('');
+        try {
+            const response = await cancelBooking(bookingToCancel._id);
+            const serverMsg = response.data?.message;
+            setActionSuccess(
+                serverMsg ||
+                    `Booking for "${bookingToCancel.event?.title || 'event'}" has been cancelled and tickets restored.`
+            );
+            setBookingToCancel(null);
+            await loadBookings();
+        } catch (err) {
+            setError(
+                err.response?.data?.message || 'Unable to cancel booking.'
+            );
+            setBookingToCancel(null);
+        } finally {
+            setCancelling(false);
         }
     };
 
     return (
-        <div className="my-bookings-page">
-
-            <section className="bookings-header">
-                <span>YOUR EVENT HISTORY</span>
-                <h1>My Bookings</h1>
-                <p>Manage your tickets and keep track of your experiences.</p>
+        <div className="eh-page">
+            <section className="eh-page-banner eh-page-banner-compact">
+                <div className="eh-container">
+                    <span className="eh-hero-eyebrow">Your Tickets &amp; History</span>
+                    <h1>My Bookings</h1>
+                    <p>
+                        View digital ticket codes, track upcoming events, or manage
+                        eligible cancellations.
+                    </p>
+                </div>
             </section>
 
-            <section className="bookings-content">
-
-                <div className="bookings-heading">
-                    <div>
-                        <h2>Your Tickets</h2>
-                        <p>{bookings.length} bookings found</p>
-                    </div>
-                    <Ticket size={30} />
+            <section className="eh-container eh-section">
+                <div className="eh-tabs-bar" role="tablist" aria-label="Booking filters">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'upcoming'}
+                        className={`eh-filter-tab ${activeTab === 'upcoming' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('upcoming')}
+                    >
+                        Upcoming ({counts.upcoming})
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'past'}
+                        className={`eh-filter-tab ${activeTab === 'past' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('past')}
+                    >
+                        Past ({counts.past})
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'cancelled'}
+                        className={`eh-filter-tab ${activeTab === 'cancelled' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('cancelled')}
+                    >
+                        Cancelled ({counts.cancelled})
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'all'}
+                        className={`eh-filter-tab ${activeTab === 'all' ? 'active' : ''}`}
+                        onClick={() => setActiveTab('all')}
+                    >
+                        All ({counts.all})
+                    </button>
                 </div>
 
-                {loading ? (
-                    <p className="bookings-message">Loading your bookings...</p>
-                ) : error ? (
-                    <p className="bookings-error">{error}</p>
-                ) : bookings.length > 0 ? (
-                    <div className="bookings-grid">
-
-                        {bookings.map((booking) => (
-                            <div className="my-booking-card" key={booking._id}>
-
-                                <div className="my-booking-top">
-                                    <div className="booking-ticket-icon">
-                                        <Ticket size={25} />
-                                    </div>
-
-                                    <span className={`booking-status ${booking.status}`}>
-                                        {booking.status}
-                                    </span>
-                                </div>
-
-                                <h3>
-                                    {booking.event?.title || 'Event unavailable'}
-                                </h3>
-
-                                <div className="my-booking-info">
-                                    <p>
-                                        <Ticket size={16} />
-                                        {booking.tickets} Tickets
-                                    </p>
-
-                                    {booking.event?.date && (
-                                        <p>
-                                            <CalendarDays size={16} />
-                                            {new Date(booking.event.date).toLocaleDateString()}
-                                        </p>
-                                    )}
-
-                                    {booking.event?.venue && (
-                                        <p>
-                                            <MapPin size={16} />
-                                            {booking.event.venue}
-                                        </p>
-                                    )}
-
-                                    <p>
-                                        <IndianRupee size={16} />
-                                        Total: ₹{booking.totalAmount}
-                                    </p>
-                                </div>
-
-                                <div className="ticket-code">
-                                    <small>BOOKING TICKET CODE</small>
-                                    <strong>{booking.ticketCode}</strong>
-                                </div>
-
-                                {booking.status === 'confirmed' && (
-                                    <button
-                                        className="cancel-booking-btn"
-                                        onClick={() => cancelBooking(booking._id)}
-                                    >
-                                        <XCircle size={17} />
-                                        Cancel Booking
-                                    </button>
-                                )}
-
-                            </div>
-                        ))}
-
-                    </div>
-                ) : (
-                    <div className="empty-bookings">
-                        <Ticket size={48} />
-                        <h3>No bookings yet</h3>
-                        <p>Your booked tickets will appear here.</p>
+                {actionSuccess && (
+                    <div className="eh-inline-alert success eh-mb-24" role="status">
+                        <CheckCircle2 size={18} aria-hidden="true" />
+                        <p>{actionSuccess}</p>
                     </div>
                 )}
 
+                {loading ? (
+                    <LoadingSkeleton variant="cards" count={4} />
+                ) : error ? (
+                    <ErrorMessage
+                        title="Could not load your bookings"
+                        message={error}
+                        onRetry={loadBookings}
+                    />
+                ) : filteredBookings.length > 0 ? (
+                    <div className="eh-tickets-grid">
+                        {filteredBookings.map((booking) => (
+                            <TicketCard
+                                key={booking._id}
+                                booking={booking}
+                                onRequestCancel={setBookingToCancel}
+                            />
+                        ))}
+                    </div>
+                ) : (
+                    <EmptyState
+                        icon={Ticket}
+                        title={
+                            bookings.length === 0
+                                ? 'No bookings yet'
+                                : `No ${activeTab} bookings`
+                        }
+                        description={
+                            bookings.length === 0
+                                ? 'Explore upcoming concerts, summits, and workshops to reserve your first tickets.'
+                                : 'Switch tabs above or explore more upcoming events.'
+                        }
+                        actionLabel="Explore Events"
+                        actionTo="/events"
+                    />
+                )}
             </section>
+
+            <ConfirmationModal
+                isOpen={Boolean(bookingToCancel)}
+                title="Cancel this booking?"
+                description={
+                    bookingToCancel?.paymentStatus === 'paid' &&
+                    Number(bookingToCancel?.totalAmount || 0) > 0
+                        ? `Are you sure you want to cancel your ${
+                              bookingToCancel?.tickets || 1
+                          } paid ticket(s) for "${
+                              bookingToCancel?.event?.title || 'this event'
+                          }"? A Razorpay refund will be initiated and seats restored.`
+                        : `Are you sure you want to cancel your ${
+                              bookingToCancel?.tickets || 1
+                          } ticket(s) for "${
+                              bookingToCancel?.event?.title || 'this event'
+                          }"? Released seats return to public availability immediately.`
+                }
+                confirmLabel={
+                    bookingToCancel?.paymentStatus === 'paid' &&
+                    Number(bookingToCancel?.totalAmount || 0) > 0
+                        ? 'Cancel & Refund'
+                        : 'Cancel Booking'
+                }
+                cancelLabel="Keep Booking"
+                loading={cancelling}
+                onConfirm={handleConfirmCancel}
+                onCancel={() => setBookingToCancel(null)}
+            />
         </div>
     );
 }

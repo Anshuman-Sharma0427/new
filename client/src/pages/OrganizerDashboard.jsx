@@ -200,9 +200,15 @@ function OrganizerDashboard() {
     }, [currentUserId]);
 
     const stats = useMemo(() => {
-        let totalSold = 0;
+        const hasValidServerStats =
+            Boolean(serverStats) &&
+            typeof serverStats === 'object' &&
+            Number.isFinite(Number(serverStats.totalAttendees)) &&
+            Number.isFinite(Number(serverStats.totalRevenue));
+
+        let fallbackSold = 0;
         let totalAvailable = 0;
-        let totalRevenue = 0;
+        let fallbackRevenue = 0;
 
         for (const ev of events) {
             const total = Number(ev.totalTickets || 0);
@@ -210,18 +216,30 @@ function OrganizerDashboard() {
             const sold = Math.max(0, total - avail);
             const price = Number(ev.price || 0);
 
-            totalSold += sold;
+            fallbackSold += sold;
             totalAvailable += avail;
-            totalRevenue += sold * price;
+            fallbackRevenue += sold * price;
         }
 
         return {
-            totalEvents: events.length,
-            totalSold,
-            totalAvailable,
-            totalRevenue
+            totalEvents:
+                hasValidServerStats && Number.isFinite(Number(serverStats.totalEvents))
+                    ? Number(serverStats.totalEvents)
+                    : events.length,
+            totalSold: hasValidServerStats
+                ? Number(serverStats.totalAttendees)
+                : fallbackSold,
+            totalAvailable:
+                hasValidServerStats &&
+                Number.isFinite(Number(serverStats.totalAvailableTickets))
+                    ? Number(serverStats.totalAvailableTickets)
+                    : totalAvailable,
+            totalRevenue: hasValidServerStats
+                ? Number(serverStats.totalRevenue)
+                : fallbackRevenue,
+            usingServerStats: hasValidServerStats
         };
-    }, [events]);
+    }, [events, serverStats]);
 
     const filteredEvents = useMemo(() => {
         if (tab === 'upcoming') {
@@ -437,7 +455,11 @@ function OrganizerDashboard() {
                         icon={IndianRupee}
                         label="Gross Ticket Sales"
                         value={formatCurrency(stats.totalRevenue)}
-                        hint="Derived from sold tickets × ticket price"
+                        hint={
+                            stats.usingServerStats
+                                ? 'Confirmed bookings revenue'
+                                : 'Derived from sold tickets × ticket price'
+                        }
                     />
                 </div>
 

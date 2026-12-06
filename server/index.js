@@ -3,6 +3,7 @@ require('./config/env');
 const app = require('./server');
 const connectDB = require('./config/db');
 const initializeSocket = require('./sockets/socket');
+const { registerEventListeners } = require('./events/eventBus');
 
 const { releaseExpiredPendingBookings } = require('./controllers/bookingController');
 const mongoose = require('mongoose');
@@ -12,9 +13,10 @@ const PORT = Number(process.env.PORT) || 3000;
 // Create HTTP server
 const server = http.createServer(app);
 
-// Initialize authenticated Socket.IO server on the same HTTP server
+// Initialize authenticated Socket.IO server and EventEmitter listeners
 const io = initializeSocket(server);
 app.set('io', io);
+registerEventListeners(app);
 
 // Connect to MongoDB Atlas and listen on 0.0.0.0:PORT
 connectDB();

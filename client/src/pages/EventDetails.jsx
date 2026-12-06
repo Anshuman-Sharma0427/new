@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
     ArrowLeft,
@@ -10,15 +10,15 @@ import {
 } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
 import {
+    confirmDemoPayment,
     createBooking,
     createPaymentOrder,
     fetchEventById,
-    markPaymentFailed,
-    verifyBookingPayment
+    markPaymentFailed
 } from '../services/api';
 import { formatEventDate, getEventImage } from '../utils/eventImages';
-import { loadRazorpayCheckoutScript } from '../utils/razorpay';
 import BookingPanel from '../components/BookingPanel';
+import DemoPaymentModal from '../components/DemoPaymentModal';
 import LoadingSkeleton from '../components/LoadingSkeleton';
 import ErrorMessage from '../components/ErrorMessage';
 
@@ -38,6 +38,13 @@ function EventDetails() {
     const [confirmedBooking, setConfirmedBooking] = useState(null);
     const [bookingSuccess, setBookingSuccess] = useState('');
     const [bookingError, setBookingError] = useState('');
+
+    // Simulated demo payment modal state
+    const [demoSession, setDemoSession] = useState(null);
+    const [paymentMethod, setPaymentMethod] = useState('demo_card');
+    const [modalProcessing, setModalProcessing] = useState(false);
+    const [modalAction, setModalAction] = useState('');
+    const [modalFailureMessage, setModalFailureMessage] = useState('');
 
     const loadEvent = async () => {
         setLoading(true);
@@ -93,14 +100,14 @@ function EventDetails() {
         setTickets(num);
     };
 
-    const refreshEventAvailability = async () => {
+    const refreshEventAvailability = useCallback(async () => {
         try {
             const refreshed = await fetchEventById(id);
             setEvent(refreshed.data);
         } catch {
             // Ignore silent refresh error
         }
-    };
+    }, [id]);
 
     const handleBooking = async () => {
         setBookingError('');
@@ -126,7 +133,7 @@ function EventDetails() {
 
         const eventPrice = Number(event.price || 0);
 
-        // Free event flow (₹0): direct booking without Razorpay
+        // Free event flow (₹0): immediate confirmation without payment screen
         if (eventPrice === 0) {
             setBookingLoading(true);
             setBookingStageLabel('Confirming Free Booking...');
@@ -141,8 +148,8 @@ function EventDetails() {
                 setConfirmedBooking(created || null);
                 setBookingSuccess(
                     ticketCode
-                        ? `${response.data.message || 'Tickets booked successfully.'} Reference: ${ticketCode}`
-                        : response.data.message || 'Tickets booked successfully.'
+                        ? `${response.data.message || 'Booking confirmed.'} Reference: ${ticketCode}`
+                        : response.data.message || 'Booking confirmed.'
                 );
                 await refreshEventAvailability();
                 setTickets(1);
@@ -157,141 +164,135 @@ function EventDetails() {
             return;
         }
 
-        // Paid event flow: Razorpay Test Mode Checkout + server verification
+        // Paid event flow: reserve seats & launch simulated demo payment screen
         setBookingLoading(true);
-        setBookingStageLabel('Creating Payment Order...');
-        let orderData = null;
+        setBookingStageLabel('Reserving Tickets...');
+        setModalFailureMessage('');
+        setPaymentMethod('demo_card');
 
         try {
             const orderRes = await createPaymentOrder({
                 eventId: id,
                 tickets: qty
             });
-            orderData = orderRes.data;
-
-            await loadRazorpayCheckoutScript();
-            if (typeof window.Razorpay !== 'function') {
-                throw new Error('Razorpay Checkout SDK could not be initialized.');
-            }
+            setDemoSession(orderRes.data);
+            setBookingStageLabel('Awaiting Payment...');
+            await refreshEventAvailability();
         } catch (err) {
-            if (orderData?.bookingId) {
-                try {
-                    await markPaymentFailed({
-                        bookingId: orderData.bookingId,
-                        reason: 'Checkout could not be opened in browser.'
-                    });
-                } catch {
-                    // Best-effort reservation release
-                }
-                await refreshEventAvailability();
-            }
             setBookingError(
                 err.response?.data?.message ||
                     err.message ||
-                    'Unable to start payment checkout.'
+                    'Unable to initialize demo payment checkout.'
             );
+            setBookingLoading(false);
+            setBookingStageLabel('');
+        }
+    };
+
+    const handlePayNow = async (selectedMethod) => {
+        if (!demoSession || modalProcessing) return;
+        setModalProcessing(true);
+        setModalAction('pay');
+        setBookingStageLabel('Confirming Demo Payment...');
+
+        try {
+            const res = await confirmDemoPayment({
+                bookingId: demoSession.bookingId,
+                paymentMethod: selectedMethod
+            });
+
+            const verifiedBooking = res.data?.booking;
+            const ticketCode = verifiedBooking?.ticketCode;
+            setConfirmedBooking(verifiedBooking || null);
+            setBookingSuccess(
+                ticketCode
+                    ? `Payment successful — Booking confirmed. Reference: ${ticketCode}`
+                    : 'Payment successful — Booking confirmed.'
+            );
+            setDemoSession(null);
+            setModalFailureMessage('');
+            await refreshEventAvailability();
+            setTickets(1);
+        } catch (err) {
+            const msg =
+                err.response?.data?.message ||
+                'Demo payment confirmation failed. Please try again.';
+            setModalFailureMessage(msg);
+            setBookingError(msg);
+            await refreshEventAvailability();
+        } finally {
+            setModalProcessing(false);
+            setModalAction('');
+            setBookingLoading(false);
+            setBookingStageLabel('');
+        }
+    };
+
+    const handleSimulateFailure = async () => {
+        if (!demoSession || modalProcessing) return;
+        setModalProcessing(true);
+        setModalAction('fail');
+        setBookingStageLabel('Handling Payment Failure...');
+
+        const failureReason =
+            'Simulated payment failure triggered in demo gateway. Reserved tickets have been released.';
+        try {
+            await markPaymentFailed({
+                bookingId: demoSession.bookingId,
+                outcome: 'failed',
+                reason: failureReason
+            });
+            setModalFailureMessage(failureReason);
+            setConfirmedBooking(null);
+            setBookingError('Payment failed — Reserved tickets were released.');
+            await refreshEventAvailability();
+        } catch (err) {
+            setModalFailureMessage(
+                err.response?.data?.message || 'Unable to simulate payment failure.'
+            );
+        } finally {
+            setModalProcessing(false);
+            setModalAction('');
+            setBookingLoading(false);
+            setBookingStageLabel('');
+        }
+    };
+
+    const handleCancelPayment = useCallback(async () => {
+        if (!demoSession || modalProcessing) return;
+
+        if (modalFailureMessage) {
+            setDemoSession(null);
+            setModalFailureMessage('');
             setBookingLoading(false);
             setBookingStageLabel('');
             return;
         }
 
-        let paymentHandled = false;
-
-        const rzp = new window.Razorpay({
-            key: orderData.keyId,
-            amount: orderData.amount,
-            currency: orderData.currency || 'INR',
-            name: 'EventHub',
-            description: `${event.title} (${qty} ${qty === 1 ? 'ticket' : 'tickets'})`,
-            order_id: orderData.orderId,
-            prefill: {
-                name: orderData.prefill?.name || user?.name || '',
-                email: orderData.prefill?.email || user?.email || ''
-            },
-            theme: {
-                color: '#7655E9'
-            },
-            handler: async (rzpResponse) => {
-                paymentHandled = true;
-                setBookingLoading(true);
-                setBookingStageLabel('Verifying Payment...');
-                try {
-                    const verifyRes = await verifyBookingPayment({
-                        bookingId: orderData.bookingId,
-                        razorpay_order_id: rzpResponse.razorpay_order_id,
-                        razorpay_payment_id: rzpResponse.razorpay_payment_id,
-                        razorpay_signature: rzpResponse.razorpay_signature
-                    });
-
-                    const verifiedBooking = verifyRes.data?.booking;
-                    const ticketCode = verifiedBooking?.ticketCode;
-                    setConfirmedBooking(verifiedBooking || null);
-                    setBookingSuccess(
-                        ticketCode
-                            ? `${verifyRes.data.message || 'Payment verified and booking confirmed.'} Reference: ${ticketCode}`
-                            : verifyRes.data.message || 'Payment verified and booking confirmed.'
-                    );
-                    await refreshEventAvailability();
-                    setTickets(1);
-                } catch (err) {
-                    setConfirmedBooking(null);
-                    setBookingError(
-                        err.response?.data?.message ||
-                            'Payment verification failed. Your booking has not been confirmed.'
-                    );
-                    await refreshEventAvailability();
-                } finally {
-                    setBookingLoading(false);
-                    setBookingStageLabel('');
-                }
-            },
-            modal: {
-                ondismiss: async () => {
-                    if (paymentHandled) return;
-                    paymentHandled = true;
-                    try {
-                        await markPaymentFailed({
-                            bookingId: orderData.bookingId,
-                            reason: 'Payment checkout closed before completion.'
-                        });
-                    } catch {
-                        // Best-effort release
-                    }
-                    await refreshEventAvailability();
-                    setConfirmedBooking(null);
-                    setBookingError(
-                        'Payment cancelled before completion. No tickets were booked—you can retry safely.'
-                    );
-                    setBookingLoading(false);
-                    setBookingStageLabel('');
-                }
-            }
-        });
-
-        rzp.on('payment.failed', async (failureResponse) => {
-            if (paymentHandled) return;
-            paymentHandled = true;
-            const reason =
-                failureResponse?.error?.description ||
-                'Payment failed at Razorpay gateway.';
-            try {
-                await markPaymentFailed({
-                    bookingId: orderData.bookingId,
-                    reason
-                });
-            } catch {
-                // Best-effort release
-            }
+        setModalProcessing(true);
+        setModalAction('cancel');
+        try {
+            await markPaymentFailed({
+                bookingId: demoSession.bookingId,
+                outcome: 'cancelled',
+                reason: 'Demo payment cancelled by user before completion.'
+            });
             await refreshEventAvailability();
             setConfirmedBooking(null);
-            setBookingError(`${reason} Please try again.`);
+            setBookingError(
+                'Payment cancelled before completion. No tickets were booked and reserved seats were released.'
+            );
+        } catch {
+            // Best-effort release
+        } finally {
+            setDemoSession(null);
+            setModalFailureMessage('');
+            setModalProcessing(false);
+            setModalAction('');
             setBookingLoading(false);
             setBookingStageLabel('');
-        });
-
-        setBookingStageLabel('Awaiting Payment in Checkout...');
-        rzp.open();
-    };
+        }
+    }, [demoSession, modalProcessing, modalFailureMessage, refreshEventAvailability]);
 
     if (loading) {
         return <LoadingSkeleton variant="details" />;
@@ -424,6 +425,18 @@ function EventDetails() {
                     />
                 </div>
             </div>
+
+            <DemoPaymentModal
+                session={demoSession}
+                paymentMethod={paymentMethod}
+                onPaymentMethodChange={setPaymentMethod}
+                processing={modalProcessing}
+                processingAction={modalAction}
+                failureMessage={modalFailureMessage}
+                onPayNow={handlePayNow}
+                onSimulateFailure={handleSimulateFailure}
+                onCancelPayment={handleCancelPayment}
+            />
         </div>
     );
 }

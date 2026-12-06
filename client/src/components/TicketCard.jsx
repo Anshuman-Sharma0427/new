@@ -17,10 +17,10 @@ import {
 } from '../utils/eventImages';
 
 function formatBookingStatus(status) {
-    if (status === 'confirmed') return 'Confirmed';
-    if (status === 'pending') return 'Pending Payment';
+    if (status === 'confirmed') return 'Booking Confirmed';
+    if (status === 'pending') return 'Awaiting Payment';
     if (status === 'failed') return 'Payment Failed';
-    if (status === 'cancelled') return 'Cancelled';
+    if (status === 'cancelled') return 'Booking Cancelled';
     return status || 'Unknown';
 }
 
@@ -29,13 +29,17 @@ function formatPaymentStatus(booking) {
     if (ps === 'not_required' || (!ps && Number(booking?.totalAmount || 0) === 0)) {
         return { label: 'Free (Not Required)', tone: 'free' };
     }
-    if (ps === 'paid') return { label: 'Paid', tone: 'paid' };
-    if (ps === 'pending') return { label: 'Pending', tone: 'pending' };
-    if (ps === 'failed') return { label: 'Failed', tone: 'failed' };
-    if (ps === 'refunded') return { label: 'Refunded', tone: 'refunded' };
-    if (ps === 'refund_pending') return { label: 'Refund Pending', tone: 'pending' };
-    if (ps === 'refund_failed') return { label: 'Refund Failed', tone: 'failed' };
-    return { label: 'Paid', tone: 'paid' };
+    if (ps === 'paid') return { label: 'Payment Successful (Demo)', tone: 'paid' };
+    if (ps === 'pending') return { label: 'Awaiting Payment (Demo)', tone: 'pending' };
+    if (ps === 'failed') return { label: 'Payment Failed (Demo)', tone: 'failed' };
+    if (ps === 'refunded') return { label: 'Refund Completed (Simulated)', tone: 'refunded' };
+    return { label: 'Payment Successful (Demo)', tone: 'paid' };
+}
+
+function formatPaymentMethodLabel(method) {
+    if (method === 'demo_card') return 'Demo Card';
+    if (method === 'demo_upi') return 'Demo UPI';
+    return null;
 }
 
 function TicketCard({ booking, onRequestCancel }) {
@@ -48,6 +52,7 @@ function TicketCard({ booking, onRequestCancel }) {
     const qrSource = isConfirmed ? booking.qrCode || booking.ticketQr || null : null;
     const paymentBadge = formatPaymentStatus(booking);
     const amountValue = Number(booking.totalAmount || 0);
+    const methodLabel = formatPaymentMethodLabel(booking.paymentMethod);
 
     return (
         <article className={`eh-ticket-card ${booking.status}`}>
@@ -138,9 +143,23 @@ function TicketCard({ booking, onRequestCancel }) {
                             {paymentBadge.label}
                         </span>
                     </div>
+                    {methodLabel && (
+                        <div>
+                            <small>Payment Method</small>
+                            <span>{methodLabel}</span>
+                        </div>
+                    )}
+                    {booking.paymentReference && (
+                        <div>
+                            <small>Demo Payment Ref</small>
+                            <code className="eh-mono eh-refund-id">
+                                {booking.paymentReference}
+                            </code>
+                        </div>
+                    )}
                     {booking.refundId && (
                         <div>
-                            <small>Refund Reference</small>
+                            <small>Simulated Refund Ref</small>
                             <code className="eh-mono eh-refund-id">{booking.refundId}</code>
                         </div>
                     )}
@@ -158,7 +177,9 @@ function TicketCard({ booking, onRequestCancel }) {
                                 ? booking.ticketCode
                                 : booking.status === 'cancelled'
                                   ? booking.ticketCode || 'Cancelled'
-                                  : 'Not issued (awaiting payment)'}
+                                  : booking.status === 'failed'
+                                    ? 'Not issued (payment failed)'
+                                    : 'Not issued (awaiting payment)'}
                         </code>
                     </div>
 
@@ -191,7 +212,7 @@ function TicketCard({ booking, onRequestCancel }) {
                             <XCircle size={16} aria-hidden="true" />
                             <span>
                                 {booking.paymentStatus === 'paid' && amountValue > 0
-                                    ? 'Cancel Booking & Request Refund'
+                                    ? 'Cancel Booking & Simulate Refund'
                                     : 'Cancel Booking'}
                             </span>
                         </button>

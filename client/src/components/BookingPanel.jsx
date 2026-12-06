@@ -103,6 +103,12 @@ function BookingPanel({
                     <span className="eh-summary-event-val">{event?.title}</span>
                 </div>
                 <div className="eh-summary-row">
+                    <span>Ticket Price</span>
+                    <span className="eh-tabular">
+                        {price === 0 ? 'Free (₹0)' : formatCurrency(price)}
+                    </span>
+                </div>
+                <div className="eh-summary-row">
                     <span>
                         Subtotal ({parsedTickets} ×{' '}
                         {price === 0 ? 'Free Pass' : formatCurrency(price)})
@@ -112,7 +118,7 @@ function BookingPanel({
                     </span>
                 </div>
                 <div className="eh-summary-total">
-                    <span>Total Payable (INR)</span>
+                    <span>Total Amount (INR)</span>
                     <strong className="eh-tabular">
                         {price === 0 ? 'Free (₹0)' : formatCurrency(subtotal)}
                     </strong>
@@ -150,7 +156,7 @@ function BookingPanel({
                         {bookingLoading
                             ? bookingStageLabel || 'Processing...'
                             : isPaidEvent
-                              ? 'Book Tickets'
+                              ? 'Proceed to Demo Payment'
                               : 'Book Free Tickets'}
                     </span>
                 </button>
@@ -171,10 +177,19 @@ function BookingPanel({
                                     />
                                 )}
                                 <div className="eh-booking-qr-meta">
-                                    <span>Booking Reference</span>
+                                    <span>
+                                        {confirmedBooking.isSimulatedPayment
+                                            ? 'Payment Successful · Booking Confirmed'
+                                            : 'Booking Confirmed'}
+                                    </span>
                                     <code className="eh-mono">
                                         {confirmedBooking.ticketCode}
                                     </code>
+                                    {confirmedBooking.paymentReference && (
+                                        <small className="eh-mono">
+                                            Demo Ref: {confirmedBooking.paymentReference}
+                                        </small>
+                                    )}
                                 </div>
                             </div>
                         )}
@@ -192,7 +207,7 @@ function BookingPanel({
 
             <p className="eh-booking-footnote">
                 {isPaidEvent
-                    ? 'Secured checkout via Razorpay (Test Mode). QR ticket is issued after server verification.'
+                    ? 'DEMO PAYMENT — No real money will be charged. QR ticket is issued after confirmation.'
                     : 'Free instant confirmation with a unique QR ticket code.'}
             </p>
         </aside>

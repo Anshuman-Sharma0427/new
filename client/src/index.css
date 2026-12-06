@@ -1723,6 +1723,37 @@ textarea:focus-visible {
     margin-bottom: 16px;
 }
 
+.eh-auth-or {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 18px 0;
+    color: var(--eh-text-muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.eh-auth-or::before,
+.eh-auth-or::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--eh-border);
+}
+
+.eh-btn-github {
+    background: #191b38;
+    color: var(--eh-white);
+    border-color: #191b38;
+}
+
+.eh-btn-github:hover:not(:disabled) {
+    background: #11142b;
+    border-color: #11142b;
+}
+
 .eh-auth-switch {
     text-align: center;
     font-size: 14px;
@@ -2470,6 +2501,230 @@ textarea:focus-visible {
     display: flex;
     justify-content: flex-end;
     gap: 10px;
+}
+
+/* SIMULATED DEMO PAYMENT MODAL */
+
+.eh-payment-modal {
+    max-width: 520px;
+    max-height: 92vh;
+    overflow-y: auto;
+}
+
+.eh-demo-header-title {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.eh-demo-header-title h3 {
+    margin-bottom: 0;
+}
+
+.eh-payment-state-pill {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.eh-payment-state-pill.pending {
+    background: #FEF3C7;
+    color: #B45309;
+}
+
+.eh-payment-state-pill.failed {
+    background: var(--eh-danger-bg);
+    color: var(--eh-danger);
+}
+
+.eh-demo-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--eh-radius-sm);
+    background: #FEF3C7;
+    border: 1px solid rgba(180, 83, 9, 0.25);
+    color: #92400E;
+    margin-bottom: 16px;
+}
+
+.eh-demo-banner svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: #B45309;
+}
+
+.eh-demo-banner strong {
+    display: block;
+    font-size: 12.5px;
+    letter-spacing: 0.02em;
+    margin-bottom: 2px;
+}
+
+.eh-demo-banner p {
+    margin-bottom: 0;
+    font-size: 12.5px;
+    color: #92400E;
+    line-height: 1.45;
+}
+
+.eh-payment-summary-box {
+    background: var(--eh-bg-soft);
+    border: 1px solid var(--eh-border);
+    border-radius: var(--eh-radius-md);
+    padding: 14px 16px;
+    margin-bottom: 18px;
+}
+
+.eh-payment-event-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.eh-payment-event-row small {
+    display: block;
+    font-size: 11px;
+    color: var(--eh-text-muted);
+    margin-bottom: 2px;
+}
+
+.eh-payment-event-row strong {
+    font-size: 15px;
+    color: var(--eh-navy-deep);
+}
+
+.eh-session-tag {
+    font-size: 11px;
+    background: var(--eh-white);
+    border: 1px solid var(--eh-border);
+    padding: 3px 8px;
+    border-radius: 6px;
+    color: var(--eh-text-muted);
+    white-space: nowrap;
+}
+
+.eh-payment-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--eh-text-muted);
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--eh-border);
+}
+
+.eh-payment-meta-row span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.eh-payment-meta-row svg {
+    color: var(--eh-violet);
+    flex-shrink: 0;
+}
+
+.eh-payment-amounts {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.eh-method-section {
+    margin-bottom: 18px;
+}
+
+.eh-method-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--eh-text-main);
+    margin-bottom: 10px;
+}
+
+.eh-method-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.eh-method-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+    border: 1.5px solid var(--eh-border);
+    border-radius: var(--eh-radius-sm);
+    background: var(--eh-white);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s var(--eh-ease), background-color 0.16s var(--eh-ease);
+}
+
+.eh-method-option svg {
+    color: var(--eh-text-muted);
+    flex-shrink: 0;
+}
+
+.eh-method-option strong {
+    display: block;
+    font-size: 13.5px;
+    color: var(--eh-navy-deep);
+}
+
+.eh-method-option span {
+    display: block;
+    font-size: 11.5px;
+    color: var(--eh-text-muted);
+}
+
+.eh-method-option:hover:not(:disabled) {
+    border-color: var(--eh-lavender);
+}
+
+.eh-method-option.active {
+    border-color: var(--eh-violet);
+    background: var(--eh-lavender-light);
+}
+
+.eh-method-option.active svg {
+    color: var(--eh-violet);
+}
+
+.eh-demo-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.eh-demo-secondary-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.eh-demo-failed-box p {
+    margin-bottom: 0;
+}
+
+@media (max-width: 520px) {
+    .eh-method-grid,
+    .eh-demo-secondary-actions {
+        grid-template-columns: 1fr;
+    }
+
+    .eh-payment-event-row {
+        flex-direction: column;
+    }
 }
 
 @keyframes ehShimmer {

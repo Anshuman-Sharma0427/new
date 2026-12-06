@@ -1,8 +1,12 @@
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CalendarDays, Eye, EyeOff, LogIn } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
-import API, { resolveAuthSession } from '../services/api';
+import API, {
+    exchangeGithubOAuthCode,
+    resolveAuthSession
+} from '../services/api';
+import GitHubLoginButton from '../components/GitHubLoginButton';
 
 const REMEMBER_EMAIL_KEY = 'eventhub_remembered_email';
 
@@ -20,7 +24,55 @@ function Login() {
     const [rememberEmail, setRememberEmail] = useState(Boolean(savedEmail));
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [error, setError] = useState('');
+    const [error, setError] = useState(
+        () => new URLSearchParams(location.search).get('oauthError') || ''
+    );
+
+    useEffect(() => {
+        const params = new URLSearchParams(location.search);
+        const exchangeCode = params.get('githubExchange');
+        const oauthError = params.get('oauthError');
+
+        if (oauthError) {
+            navigate('/login', { replace: true });
+            return;
+        }
+
+        if (!exchangeCode) return;
+        let active = true;
+        (async () => {
+            setLoading(true);
+            try {
+                const res = await exchangeGithubOAuthCode(exchangeCode);
+                const { user: authUser, token: authToken } = await resolveAuthSession(
+                    res.data
+                );
+                if (active && authUser && authToken && login(authUser, authToken)) {
+                    const fallbackPath =
+                        authUser.role === 'organizer'
+                            ? '/organizer-dashboard'
+                            : '/events';
+                    navigate(fallbackPath, { replace: true });
+                } else if (active) {
+                    setError('Unable to complete GitHub sign-in session.');
+                    navigate('/login', { replace: true });
+                }
+            } catch (err) {
+                if (active) {
+                    setError(
+                        err.response?.data?.message ||
+                            'GitHub sign-in session expired. Please try again.'
+                    );
+                    navigate('/login', { replace: true });
+                }
+            } finally {
+                if (active) setLoading(false);
+            }
+        })();
+        return () => {
+            active = false;
+        };
+    }, [location.search, login, navigate]);
 
     const handleChange = (e) => {
         setError('');
@@ -165,6 +217,16 @@ function Login() {
                         <span>{loading ? 'Signing in...' : 'Login to EventHub'}</span>
                     </button>
                 </form>
+
+                <div className="eh-auth-or" role="separator">
+                    <span>or</span>
+                </div>
+
+                <GitHubLoginButton
+                    label="Continue with GitHub"
+                    redirectTo={location.state?.from || null}
+                    onError={setError}
+                />
 
                 <p className="eh-auth-switch">
                     New to EventHub? <Link to="/signup">Create an account</Link>

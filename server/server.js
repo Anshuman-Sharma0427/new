@@ -1,13 +1,12 @@
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const { corsOriginValidator } = require('./config/env');
 const { getDbStatus } = require('./config/db');
 const { isEmailConfigured } = require('./services/emailService');
-const {
-    isRazorpayConfigured,
-    isWebhookConfigured
-} = require('./services/razorpayService');
+const { isGithubOAuthConfigured } = require('./controllers/authController');
 
 const authRoutes = require('./routes/authRoutes');
 const eventRoutes = require('./routes/eventRoutes');
@@ -27,31 +26,21 @@ app.use(
     })
 );
 
-// Preserve raw JSON payload strictly for Razorpay webhook signature verification
-app.use(
-    '/api/bookings/webhook/razorpay',
-    express.raw({ type: 'application/json', limit: '1mb' })
-);
+app.use(express.json({ limit: '1mb' }));
 
-const jsonParser = express.json({ limit: '1mb' });
-app.use((req, res, next) => {
-    if (req.originalUrl.startsWith('/api/bookings/webhook/razorpay')) {
-        return next();
-    }
-    return jsonParser(req, res, next);
-});
-
-// Health check endpoint (reports real database, email, payment, and auth config booleans without exposing secrets)
+// Health check endpoint (reports real database, email, payment mode, and auth config booleans without exposing secrets)
 app.get('/api/health', (req, res) => {
     const dbStatus = getDbStatus();
     return res.status(200).json({
         status: 'ok',
         database: dbStatus.connected ? 'connected' : 'disconnected',
+        databaseName: dbStatus.connected ? mongoose.connection.name || null : null,
         databaseConfigured: dbStatus.configured,
         databaseError: dbStatus.connected ? null : dbStatus.lastError,
         emailConfigured: isEmailConfigured(),
-        razorpayConfigured: isRazorpayConfigured(),
-        razorpayWebhookConfigured: isWebhookConfigured(),
+        githubOAuthConfigured: isGithubOAuthConfigured(),
+        paymentGateway: 'simulated_demo',
+        simulatedPaymentEnabled: true,
         organizerInviteConfigured: Boolean(process.env.ORGANIZER_INVITE_CODE?.trim()),
         jwtSecretConfigured: Boolean(process.env.JWT_SECRET?.trim())
     });
@@ -73,15 +62,21 @@ app.use('/api', (req, res) => {
 // Centralized JSON error handler
 app.use(errorMiddleware);
 
-// Serve built React frontend
+// Serve built React frontend when present (supports unified or split backend/frontend hosting)
 const clientDistPath = path.join(__dirname, '../client/dist');
-app.use(express.static(clientDistPath));
+if (fs.existsSync(clientDistPath)) {
+    app.use(express.static(clientDistPath));
 
-app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api') && !req.path.startsWith('/socket.io')) {
-        return res.sendFile(path.join(clientDistPath, 'index.html'));
-    }
-    next();
-});
+    app.use((req, res, next) => {
+        if (
+            req.method === 'GET' &&
+            !req.path.startsWith('/api') &&
+            !req.path.startsWith('/socket.io')
+        ) {
+            return res.sendFile(path.join(clientDistPath, 'index.html'));
+        }
+        return next();
+    });
+}
 
 module.exports = app;

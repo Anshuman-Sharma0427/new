@@ -39,30 +39,31 @@ const bookingSchema = new mongoose.Schema(
         },
         paymentStatus: {
             type: String,
-            enum: [
-                'not_required',
-                'pending',
-                'paid',
-                'failed',
-                'refund_pending',
-                'refunded',
-                'refund_failed'
-            ],
+            enum: ['not_required', 'pending', 'paid', 'failed', 'refunded'],
             default: 'not_required'
         },
         paymentProvider: {
             type: String,
-            enum: ['none', 'razorpay'],
+            enum: ['none', 'demo_gateway'],
             default: 'none'
         },
-        razorpayOrderId: {
+        paymentMethod: {
+            type: String,
+            enum: ['none', 'demo_card', 'demo_upi'],
+            default: 'none'
+        },
+        paymentSessionId: {
             type: String,
             unique: true,
             sparse: true
         },
-        razorpayPaymentId: {
+        paymentReference: {
             type: String,
-            sparse: true
+            default: ''
+        },
+        isSimulatedPayment: {
+            type: Boolean,
+            default: false
         },
         paidAt: {
             type: Date
@@ -83,8 +84,12 @@ const bookingSchema = new mongoose.Schema(
         },
         refundStatus: {
             type: String,
-            enum: ['none', 'pending', 'processed', 'failed'],
+            enum: ['none', 'processed'],
             default: 'none'
+        },
+        isSimulatedRefund: {
+            type: Boolean,
+            default: false
         },
         refundAmountPaise: {
             type: Number,
@@ -93,10 +98,6 @@ const bookingSchema = new mongoose.Schema(
         },
         refundedAt: {
             type: Date
-        },
-        refundFailureReason: {
-            type: String,
-            default: ''
         },
         inventoryRestored: {
             type: Boolean,

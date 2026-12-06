@@ -4,10 +4,9 @@ const router = express.Router();
 const {
     createBooking,
     createPaymentOrder,
-    verifyPayment,
+    confirmPayment,
     markPaymentFailed,
     getPaymentStatus,
-    handleRazorpayWebhook,
     getMyBookings,
     cancelBooking,
     getEventAttendees,
@@ -18,16 +17,14 @@ const {
 const protect = require('../middleware/authMiddleware');
 const authorizeRoles = require('../middleware/roleMiddleware');
 
-// Razorpay server-to-server webhook (authenticated via X-Razorpay-Signature)
-router.post('/webhook/razorpay', handleRazorpayWebhook);
-
-// Razorpay paid booking checkout & verification routes
+// Simulated demo payment checkout & confirmation routes
 router.post('/create-payment-order', protect, createPaymentOrder);
-router.post('/verify-payment', protect, verifyPayment);
+router.post('/confirm-payment', protect, confirmPayment);
+router.post('/fail-payment', protect, markPaymentFailed);
 router.post('/mark-payment-failed', protect, markPaymentFailed);
 router.get('/payment-status/:bookingId', protect, getPaymentStatus);
 
-// Authenticated attendee booking routes (preserving existing paths + REST aliases)
+// Authenticated attendee booking routes (free events + history + cancellation)
 router.post('/', protect, createBooking);
 router.get('/my-bookings', protect, getMyBookings);
 router.get('/my', protect, getMyBookings);

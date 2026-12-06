@@ -80,8 +80,8 @@ export const fetchOrganizerStats = () => API.get('/events/organizer/stats');
 export const createBooking = (payload) => API.post('/bookings', payload);
 export const createPaymentOrder = (payload) =>
     API.post('/bookings/create-payment-order', payload);
-export const verifyBookingPayment = (payload) =>
-    API.post('/bookings/verify-payment', payload);
+export const confirmDemoPayment = (payload) =>
+    API.post('/bookings/confirm-payment', payload);
 export const markPaymentFailed = (payload) =>
     API.post('/bookings/mark-payment-failed', payload);
 export const fetchPaymentStatus = (bookingId) =>
@@ -99,5 +99,13 @@ export const fetchBookingTicketQr = (bookingId) =>
 
 export const verifyBookingTicket = (ticketCode) =>
     API.get(`/bookings/verify/${encodeURIComponent(ticketCode)}`);
+
+export const fetchGithubAuthUrl = (origin) =>
+    API.get('/auth/github/url', {
+        params: origin ? { origin } : undefined
+    });
+
+export const exchangeGithubOAuthCode = (exchangeCode) =>
+    API.post('/auth/github/exchange', { exchangeCode });
 
 export default API;

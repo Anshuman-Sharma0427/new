@@ -14,7 +14,6 @@
     "start": "node server/index.js"
   },
   "dependencies": {
-    "razorpay": "^2.9.8",
     "socket.io-client": "^4.8.4"
   }
 }

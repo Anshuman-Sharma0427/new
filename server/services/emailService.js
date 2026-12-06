@@ -18,13 +18,30 @@ function escapeHtml(value) {
 function getTransporter() {
     if (!isEmailConfigured()) return null;
     if (!cachedTransporter) {
-        cachedTransporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: process.env.EMAIL_USER.trim(),
-                pass: process.env.EMAIL_PASS.trim()
-            }
-        });
+        const host = process.env.EMAIL_HOST?.trim();
+        const port = Number(process.env.EMAIL_PORT) || 587;
+        const secure =
+            String(process.env.EMAIL_SECURE || '').toLowerCase() === 'true' || port === 465;
+
+        cachedTransporter = nodemailer.createTransport(
+            host
+                ? {
+                      host,
+                      port,
+                      secure,
+                      auth: {
+                          user: process.env.EMAIL_USER.trim(),
+                          pass: process.env.EMAIL_PASS.trim()
+                      }
+                  }
+                : {
+                      service: 'gmail',
+                      auth: {
+                          user: process.env.EMAIL_USER.trim(),
+                          pass: process.env.EMAIL_PASS.trim()
+                      }
+                  }
+        );
     }
     return cachedTransporter;
 }
@@ -42,8 +59,10 @@ const sendEmail = async (to, subject, message) => {
         const transporter = getTransporter();
         if (!transporter) return { sent: false, skipped: true };
 
+        const fromAddress = process.env.EMAIL_FROM?.trim() || process.env.EMAIL_USER.trim();
+
         await transporter.sendMail({
-            from: process.env.EMAIL_USER.trim(),
+            from: fromAddress,
             to: to.trim(),
             subject,
             html: message

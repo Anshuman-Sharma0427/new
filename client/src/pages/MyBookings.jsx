@@ -218,7 +218,7 @@ function MyBookings() {
                               bookingToCancel?.tickets || 1
                           } paid ticket(s) for "${
                               bookingToCancel?.event?.title || 'this event'
-                          }"? A Razorpay refund will be initiated and seats restored.`
+                          }"? A simulated demo refund will be completed immediately and reserved seats restored.`
                         : `Are you sure you want to cancel your ${
                               bookingToCancel?.tickets || 1
                           } ticket(s) for "${
@@ -228,7 +228,7 @@ function MyBookings() {
                 confirmLabel={
                     bookingToCancel?.paymentStatus === 'paid' &&
                     Number(bookingToCancel?.totalAmount || 0) > 0
-                        ? 'Cancel & Refund'
+                        ? 'Cancel & Simulate Refund'
                         : 'Cancel Booking'
                 }
                 cancelLabel="Keep Booking"

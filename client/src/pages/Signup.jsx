@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { CalendarDays, Eye, EyeOff, UserPlus } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
 import API, { normalizeUser, resolveAuthSession } from '../services/api';
+import GitHubLoginButton from '../components/GitHubLoginButton';
 
 function Signup() {
     const navigate = useNavigate();
@@ -286,6 +287,15 @@ function Signup() {
                         <span>{loading ? 'Creating Account...' : 'Create Account'}</span>
                     </button>
                 </form>
+
+                <div className="eh-auth-or" role="separator">
+                    <span>or</span>
+                </div>
+
+                <GitHubLoginButton
+                    label="Sign up with GitHub"
+                    onError={setError}
+                />
 
                 <p className="eh-auth-switch">
                     Already have an account? <Link to="/login">Login</Link>

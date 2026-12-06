@@ -4,25 +4,15 @@ const Booking = require('../models/Booking');
 const Event = require('../models/Event');
 const User = require('../models/User');
 const generateTicket = require('../utils/generateTicket');
-const { emitToUser } = require('../sockets/socket');
-const {
-    sendBookingConfirmationEmail,
-    sendBookingCancellationEmail
-} = require('../services/emailService');
-const {
-    isRazorpayConfigured,
-    isWebhookConfigured,
-    getRazorpayKeyId,
-    createOrder,
-    fetchPayment,
-    fetchOrderPayments,
-    createRefund,
-    verifyPaymentSignature,
-    verifyWebhookSignature
-} = require('../services/razorpayService');
+const { eventBus, registerEventListeners } = require('../events/eventBus');
 
 const PENDING_RESERVATION_MS = 15 * 60 * 1000;
 const TICKET_CODE_REGEX = /^[A-Za-z0-9_-]{4,128}$/;
+const ALLOWED_DEMO_METHODS = new Set(['demo_card', 'demo_upi']);
+
+function generateDemoCode(prefix) {
+    return `${prefix}-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+}
 
 async function ensureBookingQrCode(booking) {
     if (!booking || booking.status !== 'confirmed') return booking;
@@ -52,6 +42,16 @@ async function ensureBookingQrCode(booking) {
     return booking;
 }
 
+function sanitizeBookingForResponse(booking) {
+    if (!booking) return booking;
+    const plain =
+        typeof booking.toObject === 'function' ? booking.toObject() : { ...booking };
+    if (plain.status !== 'confirmed') {
+        delete plain.qrCode;
+    }
+    return plain;
+}
+
 async function releaseExpiredPendingBookings(eventId = null) {
     const query = {
         status: 'pending',
@@ -79,7 +79,7 @@ async function releaseExpiredPendingBookings(eventId = null) {
                 $set: {
                     status: 'failed',
                     paymentStatus: 'failed',
-                    paymentFailureReason: 'Payment session expired before completion',
+                    paymentFailureReason: 'Demo payment session expired before completion',
                     inventoryRestored: true
                 }
             },
@@ -119,7 +119,7 @@ async function releaseUserPendingReservations(userId, eventId) {
                 $set: {
                     status: 'failed',
                     paymentStatus: 'failed',
-                    paymentFailureReason: 'Replaced by a new checkout attempt',
+                    paymentFailureReason: 'Replaced by a new demo checkout attempt',
                     inventoryRestored: true
                 }
             },
@@ -136,189 +136,14 @@ async function releaseUserPendingReservations(userId, eventId) {
 
 async function emitBookingConfirmedSideEffects({ app, booking, eventDoc, userId }) {
     const attendee = await User.findById(userId).select('name email');
-    const eventTitle = eventDoc?.title || 'Event';
-    const eventId = eventDoc?._id || booking.event;
-
-    if (app) {
-        emitToUser(app, userId, 'bookingConfirmed', {
-            title: 'Booking Confirmed',
-            message: `Reserved ${booking.tickets} ticket(s) for "${eventTitle}". Code: ${booking.ticketCode}`,
-            bookingId: booking._id,
-            eventId,
-            ticketCode: booking.ticketCode
-        });
-
-        if (eventDoc?.organizer && eventDoc.organizer.toString() !== userId.toString()) {
-            emitToUser(app, eventDoc.organizer, 'newBooking', {
-                title: 'New Ticket Booking',
-                message: `${attendee?.name || 'An attendee'} booked ${booking.tickets} ticket(s) for "${eventTitle}".`,
-                bookingId: booking._id,
-                eventId,
-                tickets: booking.tickets
-            });
-        }
-    }
-
-    if (attendee?.email) {
-        void sendBookingConfirmationEmail({
-            to: attendee.email,
-            name: attendee.name,
-            eventTitle,
-            tickets: booking.tickets,
-            ticketCode: booking.ticketCode,
-            totalAmount: booking.totalAmount
-        });
-    }
-}
-
-async function confirmPaidBookingInternal({ booking, paymentEntity, app }) {
-    if (booking.status === 'confirmed' && booking.paymentStatus === 'paid') {
-        if (booking.razorpayPaymentId && booking.razorpayPaymentId !== paymentEntity.id) {
-            const err = new Error('This order is already linked to a different payment.');
-            err.statusCode = 409;
-            throw err;
-        }
-        await ensureBookingQrCode(booking);
-        await booking.populate('event', 'title category date time venue price image organizer');
-        return { booking, alreadyConfirmed: true };
-    }
-
-    if (booking.status === 'cancelled') {
-        const err = new Error('This booking has already been cancelled.');
-        err.statusCode = 400;
-        throw err;
-    }
-
-    if (paymentEntity.order_id !== booking.razorpayOrderId) {
-        const err = new Error('Payment order ID does not match booking order ID.');
-        err.statusCode = 400;
-        throw err;
-    }
-
-    if (
-        String(paymentEntity.currency || '').toUpperCase() !== String(booking.currency || 'INR').toUpperCase() ||
-        Number(paymentEntity.amount) !== Number(booking.amountPaise)
-    ) {
-        const err = new Error('Verified payment amount or currency does not match booking total.');
-        err.statusCode = 400;
-        throw err;
-    }
-
-    if (paymentEntity.status === 'failed') {
-        const failed = await Booking.findOneAndUpdate(
-            {
-                _id: booking._id,
-                status: 'pending',
-                inventoryRestored: { $ne: true }
-            },
-            {
-                $set: {
-                    status: 'failed',
-                    paymentStatus: 'failed',
-                    razorpayPaymentId: paymentEntity.id,
-                    paymentFailureReason: paymentEntity.error_description || 'Payment failed at gateway',
-                    inventoryRestored: true
-                }
-            },
-            { new: true }
-        );
-        if (failed && failed.event) {
-            await Event.findByIdAndUpdate(failed.event, {
-                $inc: { availableTickets: failed.tickets }
-            });
-        }
-        const err = new Error(paymentEntity.error_description || 'Payment failed and was not captured.');
-        err.statusCode = 400;
-        throw err;
-    }
-
-    if (paymentEntity.status !== 'captured') {
-        const err = new Error('Payment is not captured yet. Please complete payment or wait for confirmation.');
-        err.statusCode = 400;
-        throw err;
-    }
-
-    const eventId = booking.event?._id || booking.event;
-    let reReservedInventory = false;
-
-    if (booking.inventoryRestored) {
-        const reReserved = await Event.findOneAndUpdate(
-            {
-                _id: eventId,
-                availableTickets: { $gte: booking.tickets }
-            },
-            {
-                $inc: { availableTickets: -booking.tickets }
-            },
-            { new: true }
-        );
-
-        if (!reReserved) {
-            const err = new Error(
-                'Ticket reservation expired and seats are no longer available.'
-            );
-            err.statusCode = 409;
-            throw err;
-        }
-        reReservedInventory = true;
-    }
-
-    const ticketCode = crypto.randomUUID();
-    const qrCode = await generateTicket({
-        ticketCode,
-        bookingId: booking._id,
-        eventId
-    });
-
-    const confirmed = await Booking.findOneAndUpdate(
-        {
-            _id: booking._id,
-            status: { $in: ['pending', 'failed'] },
-            paymentStatus: { $ne: 'paid' }
-        },
-        {
-            $set: {
-                status: 'confirmed',
-                paymentStatus: 'paid',
-                razorpayPaymentId: paymentEntity.id,
-                paidAt: new Date(),
-                ticketCode,
-                qrCode,
-                inventoryRestored: false,
-                paymentFailureReason: ''
-            }
-        },
-        { new: true }
-    );
-
-    if (!confirmed) {
-        if (reReservedInventory) {
-            await Event.findByIdAndUpdate(eventId, {
-                $inc: { availableTickets: booking.tickets }
-            });
-        }
-        const latest = await Booking.findById(booking._id).populate(
-            'event',
-            'title category date time venue price image organizer'
-        );
-        if (latest && latest.status === 'confirmed' && latest.paymentStatus === 'paid') {
-            await ensureBookingQrCode(latest);
-            return { booking: latest, alreadyConfirmed: true };
-        }
-        const err = new Error('Unable to confirm booking due to a concurrent state update.');
-        err.statusCode = 409;
-        throw err;
-    }
-
-    await confirmed.populate('event', 'title category date time venue price image organizer');
-    await emitBookingConfirmedSideEffects({
+    if (app) registerEventListeners(app);
+    eventBus.emit('booking:confirmed', {
         app,
-        booking: confirmed,
-        eventDoc: confirmed.event,
-        userId: confirmed.user
+        booking,
+        eventDoc,
+        attendee,
+        userId
     });
-
-    return { booking: confirmed, alreadyConfirmed: false };
 }
 
 // Book free event tickets atomically with QR code generation & real-time notifications
@@ -326,7 +151,7 @@ const createBooking = async (req, res, next) => {
     try {
         const { eventId, tickets } = req.body || {};
 
-        if (!eventId || !mongoose.Types.ObjectId.isValid(eventId)) {
+        if (!eventId || typeof eventId !== 'string' || !mongoose.Types.ObjectId.isValid(eventId)) {
             return res.status(400).json({
                 message: 'Please provide a valid event ID'
             });
@@ -350,7 +175,7 @@ const createBooking = async (req, res, next) => {
 
         if (Number(existingEvent.price) > 0) {
             return res.status(400).json({
-                message: 'Paid events require Razorpay payment verification before booking confirmation.'
+                message: 'Paid events require completing the demo payment checkout before booking confirmation.'
             });
         }
 
@@ -396,6 +221,8 @@ const createBooking = async (req, res, next) => {
                 status: 'confirmed',
                 paymentStatus: 'not_required',
                 paymentProvider: 'none',
+                paymentMethod: 'none',
+                isSimulatedPayment: false,
                 ticketCode,
                 qrCode
             });
@@ -423,18 +250,12 @@ const createBooking = async (req, res, next) => {
     }
 };
 
-// Create a Razorpay Test-Mode order and reserve inventory for a paid event
+// Create a simulated demo payment session and reserve inventory atomically for a paid event
 const createPaymentOrder = async (req, res, next) => {
     try {
-        if (!isRazorpayConfigured()) {
-            return res.status(503).json({
-                message: 'Online payments are not configured on the server yet. Please add Razorpay test credentials.'
-            });
-        }
-
         const { eventId, tickets } = req.body || {};
 
-        if (!eventId || !mongoose.Types.ObjectId.isValid(eventId)) {
+        if (!eventId || typeof eventId !== 'string' || !mongoose.Types.ObjectId.isValid(eventId)) {
             return res.status(400).json({
                 message: 'Please provide a valid event ID'
             });
@@ -457,8 +278,9 @@ const createPaymentOrder = async (req, res, next) => {
             });
         }
 
+        // Always compute pricing strictly from MongoDB event record — never trust client totals
         const unitPrice = Number(existingEvent.price || 0);
-        if (unitPrice <= 0) {
+        if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
             return res.status(400).json({
                 message: 'Free events do not require payment. Please book directly.'
             });
@@ -470,7 +292,7 @@ const createPaymentOrder = async (req, res, next) => {
 
         if (!Number.isInteger(amountPaise) || amountPaise < 100) {
             return res.status(400).json({
-                message: 'Minimum payable amount for online checkout is ₹1.'
+                message: 'Minimum payable amount for demo checkout is ₹1.'
             });
         }
 
@@ -495,22 +317,10 @@ const createPaymentOrder = async (req, res, next) => {
         }
 
         const bookingId = new mongoose.Types.ObjectId();
+        const paymentSessionId = generateDemoCode('DEMO-SESS');
         const expiresAt = new Date(Date.now() + PENDING_RESERVATION_MS);
 
-        let order;
         try {
-            order = await createOrder({
-                amountPaise,
-                currency: 'INR',
-                receipt: `eh_${bookingId.toString().slice(-12)}`,
-                notes: {
-                    bookingId: bookingId.toString(),
-                    eventId: event._id.toString(),
-                    userId: req.user.toString(),
-                    tickets: String(ticketQty)
-                }
-            });
-
             await Booking.create({
                 _id: bookingId,
                 user: req.user,
@@ -521,46 +331,38 @@ const createPaymentOrder = async (req, res, next) => {
                 currency: 'INR',
                 status: 'pending',
                 paymentStatus: 'pending',
-                paymentProvider: 'razorpay',
-                razorpayOrderId: order.id,
+                paymentProvider: 'demo_gateway',
+                paymentMethod: 'none',
+                paymentSessionId,
+                isSimulatedPayment: true,
                 paymentExpiresAt: expiresAt
             });
         } catch (err) {
             await Event.findByIdAndUpdate(event._id, {
                 $inc: { availableTickets: ticketQty }
             });
-            if (!order) {
-                return res.status(502).json({
-                    message:
-                        err?.error?.description ||
-                        err?.message ||
-                        'Unable to initialize payment order with Razorpay.'
-                });
-            }
             throw err;
         }
 
-        const attendee = await User.findById(req.user).select('name email');
-
         return res.status(201).json({
             bookingId,
-            orderId: order.id,
-            amount: amountPaise,
+            paymentSessionId,
+            tickets: ticketQty,
+            unitPrice,
+            subtotal: totalAmount,
             totalAmount,
+            amountPaise,
             currency: 'INR',
-            keyId: getRazorpayKeyId(),
             expiresAt,
+            isSimulatedPayment: true,
+            disclaimer: 'DEMO PAYMENT — NO REAL MONEY WILL BE CHARGED',
             event: {
                 _id: event._id,
                 title: event.title,
                 venue: event.venue,
                 date: event.date,
                 time: event.time,
-                price: event.price
-            },
-            prefill: {
-                name: attendee?.name || '',
-                email: attendee?.email || ''
+                price: unitPrice
             }
         });
     } catch (error) {
@@ -568,128 +370,176 @@ const createPaymentOrder = async (req, res, next) => {
     }
 };
 
-// Verify Razorpay checkout callback signature + live payment capture and confirm booking
-const verifyPayment = async (req, res, next) => {
+// Confirm simulated demo payment on the backend, issue QR ticket & ticketCode only after confirmation
+const confirmPayment = async (req, res, next) => {
     try {
-        if (!isRazorpayConfigured()) {
-            return res.status(503).json({
-                message: 'Razorpay payment verification is not configured on the server.'
-            });
-        }
+        const { bookingId, paymentMethod, amount, totalAmount } = req.body || {};
 
-        const {
-            bookingId,
-            razorpay_order_id: orderId,
-            razorpay_payment_id: paymentId,
-            razorpay_signature: signature
-        } = req.body || {};
-
-        if (
-            typeof orderId !== 'string' ||
-            !orderId.trim() ||
-            typeof paymentId !== 'string' ||
-            !paymentId.trim() ||
-            typeof signature !== 'string' ||
-            !signature.trim()
-        ) {
+        if (!bookingId || typeof bookingId !== 'string' || !mongoose.Types.ObjectId.isValid(bookingId)) {
             return res.status(400).json({
-                message: 'razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.'
+                message: 'Valid booking ID is required.'
             });
         }
 
-        if (bookingId !== undefined && !mongoose.Types.ObjectId.isValid(bookingId)) {
+        if (typeof paymentMethod !== 'string' || !ALLOWED_DEMO_METHODS.has(paymentMethod.trim())) {
             return res.status(400).json({
-                message: 'Invalid booking ID format.'
+                message: 'Please select a valid demo payment method (Demo Card or Demo UPI).'
             });
         }
 
-        const booking = await Booking.findOne({ razorpayOrderId: { $eq: orderId.trim() } });
+        const normalizedMethod = paymentMethod.trim();
+
+        const booking = await Booking.findById(bookingId);
         if (!booking) {
             return res.status(404).json({
                 message: 'Payment booking record not found.'
             });
         }
 
-        if (bookingId && booking._id.toString() !== bookingId.toString()) {
-            return res.status(400).json({
-                message: 'Booking ID does not match the payment order.'
-            });
-        }
-
         if (booking.user.toString() !== req.user.toString()) {
             return res.status(403).json({
-                message: 'You are not authorized to verify this booking payment.'
+                message: 'You are not authorized to confirm payment for this booking.'
             });
         }
 
-        const signatureValid = verifyPaymentSignature({
-            orderId: orderId.trim(),
-            paymentId: paymentId.trim(),
-            signature: signature.trim()
-        });
-
-        if (!signatureValid) {
+        // Reject any client-side attempt to tamper with payable amount
+        if (amount !== undefined && Number(amount) !== Number(booking.totalAmount)) {
             return res.status(400).json({
-                message: 'Payment signature verification failed. Booking was not confirmed.'
+                message: 'Submitted payment amount does not match the server-calculated booking total.'
+            });
+        }
+        if (totalAmount !== undefined && Number(totalAmount) !== Number(booking.totalAmount)) {
+            return res.status(400).json({
+                message: 'Submitted total amount does not match the server-calculated booking total.'
             });
         }
 
-        if (booking.status === 'confirmed' && booking.paymentStatus === 'paid') {
-            if (booking.razorpayPaymentId === paymentId.trim()) {
-                await ensureBookingQrCode(booking);
-                await booking.populate('event', 'title category date time venue price image organizer');
-                return res.status(200).json({
-                    message: 'Payment already verified and booking confirmed.',
-                    booking,
-                    alreadyConfirmed: true
+        if (booking.status === 'confirmed' || booking.paymentStatus === 'paid') {
+            return res.status(409).json({
+                message: 'This booking payment has already been confirmed.'
+            });
+        }
+
+        if (
+            booking.status === 'cancelled' ||
+            booking.status === 'failed' ||
+            booking.paymentStatus === 'failed' ||
+            booking.paymentStatus === 'refunded'
+        ) {
+            return res.status(400).json({
+                message: 'This demo payment session is no longer active. Please start a new checkout.'
+            });
+        }
+
+        if (booking.paymentExpiresAt && booking.paymentExpiresAt <= new Date()) {
+            const expired = await Booking.findOneAndUpdate(
+                {
+                    _id: booking._id,
+                    user: req.user,
+                    status: 'pending',
+                    paymentStatus: 'pending',
+                    inventoryRestored: { $ne: true }
+                },
+                {
+                    $set: {
+                        status: 'failed',
+                        paymentStatus: 'failed',
+                        paymentFailureReason: 'Demo payment session expired before completion',
+                        inventoryRestored: true
+                    }
+                },
+                { new: true }
+            );
+            if (expired && expired.event) {
+                await Event.findByIdAndUpdate(expired.event, {
+                    $inc: { availableTickets: expired.tickets }
                 });
             }
+            return res.status(400).json({
+                message: 'Demo payment session expired before completion. Reserved tickets have been released.'
+            });
+        }
+
+        // Re-verify event price from DB for defense-in-depth
+        const eventDoc = await Event.findById(booking.event);
+        if (!eventDoc) {
+            return res.status(404).json({
+                message: 'Associated event no longer exists.'
+            });
+        }
+
+        const expectedPaise = Math.round(Number(eventDoc.price || 0) * 100) * Number(booking.tickets);
+        const expectedTotal = Number((expectedPaise / 100).toFixed(2));
+        if (expectedPaise <= 0 || Number(booking.amountPaise) !== expectedPaise) {
             return res.status(409).json({
-                message: 'This booking order is already paid under a different payment ID.'
+                message: 'Booking total could not be reconciled with current event pricing.'
             });
         }
 
-        let paymentEntity;
-        try {
-            paymentEntity = await fetchPayment(paymentId.trim());
-        } catch (err) {
-            return res.status(502).json({
-                message:
-                    err?.error?.description ||
-                    'Unable to confirm payment status with Razorpay.'
+        const ticketCode = crypto.randomUUID();
+        const paymentReference = generateDemoCode('DEMO-PAY');
+        const qrCode = await generateTicket({
+            ticketCode,
+            bookingId: booking._id,
+            eventId: eventDoc._id
+        });
+
+        const confirmed = await Booking.findOneAndUpdate(
+            {
+                _id: booking._id,
+                user: req.user,
+                status: 'pending',
+                paymentStatus: 'pending'
+            },
+            {
+                $set: {
+                    status: 'confirmed',
+                    paymentStatus: 'paid',
+                    paymentProvider: 'demo_gateway',
+                    paymentMethod: normalizedMethod,
+                    paymentReference,
+                    isSimulatedPayment: true,
+                    totalAmount: expectedTotal,
+                    amountPaise: expectedPaise,
+                    paidAt: new Date(),
+                    ticketCode,
+                    qrCode,
+                    inventoryRestored: false,
+                    paymentFailureReason: ''
+                }
+            },
+            { new: true }
+        );
+
+        if (!confirmed) {
+            return res.status(409).json({
+                message: 'This booking payment has already been processed or closed.'
             });
         }
 
-        const { booking: confirmedBooking, alreadyConfirmed } =
-            await confirmPaidBookingInternal({
-                booking,
-                paymentEntity,
-                app: req.app
-            });
+        await confirmed.populate('event', 'title category date time venue price image organizer');
+        await emitBookingConfirmedSideEffects({
+            app: req.app,
+            booking: confirmed,
+            eventDoc: confirmed.event,
+            userId: req.user
+        });
 
         return res.status(200).json({
-            message: alreadyConfirmed
-                ? 'Payment already verified and booking confirmed.'
-                : 'Payment verified and booking confirmed.',
-            booking: confirmedBooking,
-            alreadyConfirmed
+            message: 'Demo payment successful and booking confirmed.',
+            booking: confirmed
         });
     } catch (error) {
-        if (error?.statusCode) {
-            return res.status(error.statusCode).json({
-                message: error.message
-            });
-        }
         return next(error);
     }
 };
 
-// Mark an abandoned or failed pending checkout as failed and release reserved seats once
+// Mark a pending simulated checkout as failed/cancelled and release reserved seats once
 const markPaymentFailed = async (req, res, next) => {
     try {
-        const { bookingId, reason } = req.body || {};
+        const { bookingId, reason, outcome } = req.body || {};
 
-        if (!bookingId || !mongoose.Types.ObjectId.isValid(bookingId)) {
+        if (!bookingId || typeof bookingId !== 'string' || !mongoose.Types.ObjectId.isValid(bookingId)) {
             return res.status(400).json({
                 message: 'Valid booking ID is required.'
             });
@@ -708,23 +558,34 @@ const markPaymentFailed = async (req, res, next) => {
             });
         }
 
-        if (existing.status === 'confirmed' && existing.paymentStatus === 'paid') {
-            return res.status(200).json({
-                message: 'Booking is already confirmed.',
-                booking: existing
+        if (existing.status === 'confirmed' || existing.paymentStatus === 'paid') {
+            return res.status(409).json({
+                message: 'Confirmed bookings cannot be marked as failed; cancel the booking instead.'
             });
         }
+
+        if (existing.status === 'cancelled' || existing.paymentStatus === 'refunded') {
+            return res.status(400).json({
+                message: 'Cancelled bookings cannot be updated.'
+            });
+        }
+
+        const defaultReason =
+            outcome === 'cancelled'
+                ? 'Demo payment cancelled by user before completion.'
+                : 'Simulated payment failure triggered in demo gateway.';
 
         const failureReason =
             typeof reason === 'string' && reason.trim()
                 ? reason.trim().slice(0, 240)
-                : 'Checkout cancelled or payment not completed.';
+                : defaultReason;
 
         const updated = await Booking.findOneAndUpdate(
             {
                 _id: existing._id,
                 user: req.user,
                 status: 'pending',
+                paymentStatus: 'pending',
                 inventoryRestored: { $ne: true }
             },
             {
@@ -738,22 +599,25 @@ const markPaymentFailed = async (req, res, next) => {
             { new: true }
         );
 
+        let restoredInventory = false;
         if (updated && updated.event) {
             await Event.findByIdAndUpdate(updated.event, {
                 $inc: { availableTickets: updated.tickets }
             });
+            restoredInventory = true;
         }
 
         return res.status(200).json({
             message: failureReason,
-            booking: updated || existing
+            inventoryRestored: restoredInventory,
+            booking: sanitizeBookingForResponse(updated || existing)
         });
     } catch (error) {
         return next(error);
     }
 };
 
-// Get payment status for a user's booking (with optional Razorpay reconciliation if pending)
+// Get payment status for a user's booking
 const getPaymentStatus = async (req, res, next) => {
     try {
         const { bookingId } = req.params;
@@ -765,7 +629,7 @@ const getPaymentStatus = async (req, res, next) => {
 
         await releaseExpiredPendingBookings();
 
-        let booking = await Booking.findById(bookingId).populate(
+        const booking = await Booking.findById(bookingId).populate(
             'event',
             'title category date time venue price image organizer'
         );
@@ -781,29 +645,6 @@ const getPaymentStatus = async (req, res, next) => {
             });
         }
 
-        if (
-            booking.status === 'pending' &&
-            booking.razorpayOrderId &&
-            isRazorpayConfigured()
-        ) {
-            try {
-                const orderPayments = await fetchOrderPayments(booking.razorpayOrderId);
-                const captured = Array.isArray(orderPayments?.items)
-                    ? orderPayments.items.find((p) => p.status === 'captured')
-                    : null;
-                if (captured) {
-                    const result = await confirmPaidBookingInternal({
-                        booking,
-                        paymentEntity: captured,
-                        app: req.app
-                    });
-                    booking = result.booking;
-                }
-            } catch {
-                // Keep stored status if Razorpay lookup fails transiently
-            }
-        }
-
         if (booking.status === 'confirmed') {
             await ensureBookingQrCode(booking);
         }
@@ -812,17 +653,22 @@ const getPaymentStatus = async (req, res, next) => {
             bookingId: booking._id,
             status: booking.status,
             paymentStatus: booking.paymentStatus,
+            paymentProvider: booking.paymentProvider,
+            paymentMethod: booking.paymentMethod,
+            paymentSessionId: booking.paymentSessionId,
+            paymentReference: booking.paymentReference,
+            isSimulatedPayment: booking.isSimulatedPayment,
             refundStatus: booking.refundStatus,
+            refundId: booking.refundId,
+            isSimulatedRefund: booking.isSimulatedRefund,
             totalAmount: booking.totalAmount,
             amountPaise: booking.amountPaise,
             currency: booking.currency,
-            razorpayOrderId: booking.razorpayOrderId,
-            razorpayPaymentId: booking.razorpayPaymentId,
             paymentFailureReason: booking.paymentFailureReason,
             expiresAt: booking.paymentExpiresAt,
             ticketCode: booking.status === 'confirmed' ? booking.ticketCode : undefined,
             qrCode: booking.status === 'confirmed' ? booking.qrCode : undefined,
-            booking
+            booking: sanitizeBookingForResponse(booking)
         });
     } catch (error) {
         return next(error);
@@ -844,13 +690,13 @@ const getMyBookings = async (req, res, next) => {
             )
         );
 
-        return res.status(200).json(bookings);
+        return res.status(200).json(bookings.map((b) => sanitizeBookingForResponse(b)));
     } catch (error) {
         return next(error);
     }
 };
 
-// Cancel an eligible confirmed booking atomically (with Razorpay refund for paid bookings)
+// Cancel an eligible confirmed booking atomically (with simulated refund for paid demo bookings)
 const cancelBooking = async (req, res, next) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -872,9 +718,14 @@ const cancelBooking = async (req, res, next) => {
             });
         }
 
-        if (existing.status === 'cancelled') {
-            return res.status(400).json({
-                message: 'This booking is already cancelled'
+        if (
+            existing.status === 'cancelled' ||
+            existing.paymentStatus === 'refunded' ||
+            existing.refundStatus === 'processed' ||
+            Boolean(existing.refundId)
+        ) {
+            return res.status(409).json({
+                message: 'This booking has already been cancelled and refunded.'
             });
         }
 
@@ -885,9 +736,8 @@ const cancelBooking = async (req, res, next) => {
         }
 
         const isPaidBooking =
-            existing.paymentProvider === 'razorpay' &&
             existing.paymentStatus === 'paid' &&
-            Number(existing.amountPaise || 0) > 0;
+            (Number(existing.amountPaise || 0) > 0 || Number(existing.totalAmount || 0) > 0);
 
         let booking;
         let responseMessage = 'Booking cancelled successfully';
@@ -904,6 +754,7 @@ const cancelBooking = async (req, res, next) => {
                     $set: {
                         status: 'cancelled',
                         cancelledAt: new Date(),
+                        qrCode: '',
                         inventoryRestored: true
                     }
                 },
@@ -911,111 +762,49 @@ const cancelBooking = async (req, res, next) => {
             ).populate('event', 'title category date time venue price organizer');
 
             if (!booking) {
-                return res.status(400).json({
-                    message: 'Booking could not be cancelled'
+                return res.status(409).json({
+                    message: 'Booking could not be cancelled or was already cancelled.'
                 });
             }
         } else {
-            if (
-                existing.refundStatus === 'processed' ||
-                existing.refundStatus === 'pending' ||
-                Boolean(existing.refundId)
-            ) {
-                return res.status(400).json({
-                    message: 'A refund has already been initiated or processed for this booking.'
-                });
-            }
+            const refundId = generateDemoCode('DEMO-REF');
+            const refundAmountPaise =
+                Number(existing.amountPaise || 0) ||
+                Math.round(Number(existing.totalAmount || 0) * 100);
 
-            if (!existing.razorpayPaymentId) {
-                return res.status(400).json({
-                    message: 'Cannot issue refund because the Razorpay payment reference is missing.'
-                });
-            }
-
-            if (!isRazorpayConfigured()) {
-                return res.status(503).json({
-                    message:
-                        'Razorpay payment gateway is not configured to process refunds right now.'
-                });
-            }
-
-            const refundLock = await Booking.findOneAndUpdate(
-                {
-                    _id: req.params.id,
-                    user: req.user,
-                    status: 'confirmed',
-                    paymentStatus: 'paid',
-                    refundStatus: 'none'
-                },
-                {
-                    $set: {
-                        refundStatus: 'pending',
-                        paymentStatus: 'refund_pending'
-                    }
-                },
-                { new: true }
-            );
-
-            if (!refundLock) {
-                return res.status(409).json({
-                    message: 'Refund is already in progress or booking state changed.'
-                });
-            }
-
-            let refund;
-            try {
-                refund = await createRefund({
-                    paymentId: existing.razorpayPaymentId,
-                    amountPaise: existing.amountPaise,
-                    notes: {
-                        bookingId: existing._id.toString(),
-                        eventId: existing.event.toString(),
-                        userId: req.user.toString()
-                    }
-                });
-            } catch (refundErr) {
-                const reason =
-                    refundErr?.error?.description ||
-                    refundErr?.message ||
-                    'Razorpay refund request failed';
-                await Booking.findByIdAndUpdate(existing._id, {
-                    $set: {
-                        refundStatus: 'none',
-                        paymentStatus: 'paid',
-                        refundFailureReason: reason
-                    }
-                });
-                return res.status(502).json({
-                    message: `${reason}. Your booking remains confirmed; please retry cancellation.`
-                });
-            }
-
-            const isProcessed = refund?.status === 'processed';
             booking = await Booking.findOneAndUpdate(
                 {
                     _id: existing._id,
                     user: req.user,
-                    status: 'confirmed'
+                    status: 'confirmed',
+                    paymentStatus: 'paid',
+                    refundStatus: { $ne: 'processed' },
+                    inventoryRestored: { $ne: true }
                 },
                 {
                     $set: {
                         status: 'cancelled',
                         cancelledAt: new Date(),
-                        refundId: refund.id,
-                        refundAmountPaise: Number(refund.amount || existing.amountPaise),
-                        refundStatus: isProcessed ? 'processed' : 'pending',
-                        paymentStatus: isProcessed ? 'refunded' : 'refund_pending',
-                        refundedAt: isProcessed ? new Date() : undefined,
-                        refundFailureReason: '',
+                        paymentStatus: 'refunded',
+                        refundStatus: 'processed',
+                        isSimulatedRefund: true,
+                        refundId,
+                        refundAmountPaise,
+                        refundedAt: new Date(),
+                        qrCode: '',
                         inventoryRestored: true
                     }
                 },
                 { new: true }
             ).populate('event', 'title category date time venue price organizer');
 
-            responseMessage = isProcessed
-                ? 'Booking cancelled and refund processed via Razorpay.'
-                : 'Booking cancelled and refund initiated with Razorpay (pending settlement).';
+            if (!booking) {
+                return res.status(409).json({
+                    message: 'Simulated refund has already been processed or booking state changed.'
+                });
+            }
+
+            responseMessage = `Booking cancelled and simulated refund completed (${refundId}).`;
         }
 
         const eventId = booking.event?._id || booking.event;
@@ -1026,165 +815,19 @@ const cancelBooking = async (req, res, next) => {
         }
 
         const attendee = await User.findById(req.user).select('name email');
-        const eventTitle = booking.event?.title || 'Event';
-
-        emitToUser(req.app, req.user, 'notification', {
-            title: 'Booking Cancelled',
-            message: isPaidBooking
-                ? `Your ${booking.tickets} ticket(s) for "${eventTitle}" were cancelled. Refund status: ${booking.refundStatus}.`
-                : `Your ${booking.tickets} ticket(s) for "${eventTitle}" were cancelled.`,
-            bookingId: booking._id,
-            eventId
+        if (req.app) registerEventListeners(req.app);
+        eventBus.emit('booking:cancelled', {
+            app: req.app,
+            booking,
+            eventDoc: booking.event,
+            attendee,
+            userId: req.user,
+            isPaidBooking
         });
-
-        const organizerId = booking.event?.organizer;
-        if (organizerId && organizerId.toString() !== req.user.toString()) {
-            emitToUser(req.app, organizerId, 'notification', {
-                title: 'Booking Cancelled',
-                message: `${attendee?.name || 'An attendee'} cancelled ${booking.tickets} ticket(s) for "${eventTitle}".`,
-                bookingId: booking._id,
-                eventId
-            });
-        }
-
-        if (attendee?.email) {
-            void sendBookingCancellationEmail({
-                to: attendee.email,
-                name: attendee.name,
-                eventTitle,
-                tickets: booking.tickets,
-                ticketCode: booking.ticketCode || 'N/A'
-            });
-        }
 
         return res.status(200).json({
             message: responseMessage,
-            booking
-        });
-    } catch (error) {
-        return next(error);
-    }
-};
-
-// Razorpay server-to-server webhook handler (verified with raw body + X-Razorpay-Signature)
-const handleRazorpayWebhook = async (req, res, next) => {
-    try {
-        if (!isWebhookConfigured()) {
-            return res.status(503).json({
-                message: 'Razorpay webhook verification is not configured.'
-            });
-        }
-
-        const signature = req.headers['x-razorpay-signature'];
-        const rawBody = Buffer.isBuffer(req.body)
-            ? req.body
-            : typeof req.body === 'string'
-              ? req.body
-              : JSON.stringify(req.body || {});
-
-        const validSignature = verifyWebhookSignature({ rawBody, signature });
-        if (!validSignature) {
-            return res.status(400).json({
-                message: 'Invalid Razorpay webhook signature.'
-            });
-        }
-
-        let payload;
-        try {
-            payload = JSON.parse(
-                Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody)
-            );
-        } catch {
-            return res.status(400).json({
-                message: 'Invalid JSON webhook payload.'
-            });
-        }
-
-        const eventType = payload?.event;
-
-        if (eventType === 'payment.captured') {
-            const paymentEntity = payload?.payload?.payment?.entity;
-            if (paymentEntity?.order_id) {
-                const booking = await Booking.findOne({
-                    razorpayOrderId: { $eq: String(paymentEntity.order_id) }
-                });
-                if (booking && booking.status !== 'confirmed' && booking.status !== 'cancelled') {
-                    try {
-                        await confirmPaidBookingInternal({
-                            booking,
-                            paymentEntity,
-                            app: req.app
-                        });
-                    } catch {
-                        // Do not return 5xx on permanent mismatch errors so Razorpay doesn't endlessly retry invalid amounts
-                    }
-                }
-            }
-        } else if (eventType === 'payment.failed') {
-            const paymentEntity = payload?.payload?.payment?.entity;
-            if (paymentEntity?.order_id) {
-                const failed = await Booking.findOneAndUpdate(
-                    {
-                        razorpayOrderId: { $eq: String(paymentEntity.order_id) },
-                        status: 'pending',
-                        inventoryRestored: { $ne: true }
-                    },
-                    {
-                        $set: {
-                            status: 'failed',
-                            paymentStatus: 'failed',
-                            razorpayPaymentId: paymentEntity.id || undefined,
-                            paymentFailureReason:
-                                paymentEntity.error_description || 'Payment failed',
-                            inventoryRestored: true
-                        }
-                    },
-                    { new: true }
-                );
-                if (failed && failed.event) {
-                    await Event.findByIdAndUpdate(failed.event, {
-                        $inc: { availableTickets: failed.tickets }
-                    });
-                }
-            }
-        } else if (eventType === 'refund.processed' || eventType === 'refund.failed') {
-            const refundEntity = payload?.payload?.refund?.entity;
-            if (refundEntity?.payment_id || refundEntity?.id) {
-                const query = refundEntity.id
-                    ? {
-                          $or: [
-                              { refundId: String(refundEntity.id) },
-                              { razorpayPaymentId: String(refundEntity.payment_id) }
-                          ]
-                      }
-                    : { razorpayPaymentId: String(refundEntity.payment_id) };
-
-                if (eventType === 'refund.processed') {
-                    await Booking.findOneAndUpdate(query, {
-                        $set: {
-                            refundId: refundEntity.id,
-                            refundStatus: 'processed',
-                            paymentStatus: 'refunded',
-                            refundedAt: new Date(),
-                            refundFailureReason: ''
-                        }
-                    });
-                } else {
-                    await Booking.findOneAndUpdate(query, {
-                        $set: {
-                            refundId: refundEntity.id,
-                            refundStatus: 'failed',
-                            paymentStatus: 'refund_failed',
-                            refundFailureReason: 'Refund failed at payment gateway'
-                        }
-                    });
-                }
-            }
-        }
-
-        return res.status(200).json({
-            received: true,
-            event: eventType
+            booking: sanitizeBookingForResponse(booking)
         });
     } catch (error) {
         return next(error);
@@ -1358,10 +1001,9 @@ const verifyTicket = async (req, res, next) => {
 module.exports = {
     createBooking,
     createPaymentOrder,
-    verifyPayment,
+    confirmPayment,
     markPaymentFailed,
     getPaymentStatus,
-    handleRazorpayWebhook,
     releaseExpiredPendingBookings,
     getMyBookings,
     cancelBooking,

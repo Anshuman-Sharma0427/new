@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const Booking = require('../models/Booking');
 const { escapeRegex, isValidHttpUrl } = require('../config/env');
-const { emitToUser } = require('../sockets/socket');
+const { eventBus, registerEventListeners } = require('../events/eventBus');
 
 function parseEventPayload(body, { isUpdate = false } = {}) {
     const errors = [];
@@ -295,18 +295,17 @@ const updateEvent = async (req, res, next) => {
         await existing.save();
         await existing.populate('organizer', 'name email');
 
-        // Notify users with confirmed bookings for this event
+        // Notify users with confirmed bookings for this event via EventEmitter bus
         const attendeeIds = await Booking.distinct('user', {
             event: existing._id,
             status: 'confirmed'
         });
-        for (const attendeeId of attendeeIds) {
-            emitToUser(req.app, attendeeId, 'eventUpdated', {
-                title: 'Event Updated',
-                message: `"${existing.title}" details have been updated by the organizer.`,
-                eventId: existing._id
-            });
-        }
+        if (req.app) registerEventListeners(req.app);
+        eventBus.emit('event:updated', {
+            app: req.app,
+            eventDoc: existing,
+            attendeeIds
+        });
 
         return res.status(200).json({
             message: 'Event updated successfully',
@@ -346,13 +345,12 @@ const deleteEvent = async (req, res, next) => {
 
         await Event.deleteOne({ _id: existing._id });
 
-        for (const attendeeId of attendeeIds) {
-            emitToUser(req.app, attendeeId, 'eventUpdated', {
-                title: 'Event Cancelled',
-                message: `"${existing.title}" has been removed by the organizer.`,
-                eventId: existing._id
-            });
-        }
+        if (req.app) registerEventListeners(req.app);
+        eventBus.emit('event:deleted', {
+            app: req.app,
+            eventDoc: existing,
+            attendeeIds
+        });
 
         return res.status(200).json({
             message: 'Event deleted successfully'
@@ -399,12 +397,12 @@ const getOrganizerStats = async (req, res, next) => {
                 attendees: 0,
                 revenue: 0
             };
-            const soldFromInventory = Math.max(0, ev.totalTickets - ev.availableTickets);
-            const revenue = agg.revenue || soldFromInventory * ev.price;
+            const confirmedTicketsSold = Number(agg.attendees || 0);
+            const revenue = Number(agg.revenue || 0);
 
             totalCapacity += ev.totalTickets;
             totalAvailableTickets += ev.availableTickets;
-            totalTicketsSold += soldFromInventory;
+            totalTicketsSold += confirmedTicketsSold;
             totalRevenue += revenue;
             totalBookings += agg.confirmedBookings;
 
@@ -418,7 +416,7 @@ const getOrganizerStats = async (req, res, next) => {
                 price: ev.price,
                 totalTickets: ev.totalTickets,
                 availableTickets: ev.availableTickets,
-                ticketsSold: soldFromInventory,
+                ticketsSold: confirmedTicketsSold,
                 confirmedBookings: agg.confirmedBookings,
                 revenue
             };

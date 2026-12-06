@@ -18,7 +18,25 @@ const userSchema = new mongoose.Schema(
         },
         password: {
             type: String,
-            required: true
+            required: function requireLocalPassword() {
+                return this.authProvider !== 'github';
+            },
+            default: ''
+        },
+        authProvider: {
+            type: String,
+            enum: ['local', 'github'],
+            default: 'local'
+        },
+        githubId: {
+            type: String,
+            unique: true,
+            sparse: true
+        },
+        githubUsername: {
+            type: String,
+            trim: true,
+            default: ''
         },
         role: {
             type: String,
